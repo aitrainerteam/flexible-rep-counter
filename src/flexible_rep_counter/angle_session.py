@@ -95,6 +95,11 @@ def classify_mirrored_handoff(
 
     Only the stopped-mirror case adds reps. Sync and a still-moving incumbent
     add nothing. There is no cross-family or fallback-angle branch.
+
+    The pending window is only 300–600 ms, so a bilateral squat can look flat
+    there while both knees are still cycling. Synchronized recent cycles win
+    over that short slice; alternate requires the locked side to actually be
+    out of step with its partner.
     """
     threshold = max(
         _INCUMBENT_ACTIVE_MIN_SPAN_DEG,
@@ -103,16 +108,15 @@ def classify_mirrored_handoff(
     incumbent_stopped = (
         not incumbent_completed_gated_cycle and float(incumbent_motion_span_deg) < threshold
     )
-    if incumbent_stopped and (candidate_active or int(candidate_raw) > 0):
-        return "alternate_limb", "mirrored_incumbent_stopped"
     synchronized = (
         int(incumbent_cycles_last_4s) >= _SYNC_MIN_CYCLES
         and int(candidate_cycles_last_4s) >= _SYNC_MIN_CYCLES
         and float(cycle_sync_score_last_4s) >= _SYNC_SCORE_MIN
-        and not incumbent_stopped
     )
     if synchronized:
         return "same_exercise", "prior_synchronized_same_exercise"
+    if incumbent_stopped and (candidate_active or int(candidate_raw) > 0):
+        return "alternate_limb", "mirrored_incumbent_stopped"
     if incumbent_completed_gated_cycle or float(incumbent_motion_span_deg) >= threshold:
         return "same_exercise", "incumbent_active_during_pending"
     return "ambiguous", "insufficient_evidence"

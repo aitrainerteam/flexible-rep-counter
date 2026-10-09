@@ -470,6 +470,20 @@ def test_classify_mirrored_handoff_guards():
     assert kind == "same_exercise"
     assert rule == "prior_synchronized_same_exercise"
 
+    # Short pending slice looks stopped (squat hold) but both sides are still in sync.
+    kind, rule = classify_mirrored_handoff(
+        incumbent_motion_span_deg=4.0,
+        candidate_rom_deg=50.0,
+        incumbent_completed_gated_cycle=False,
+        candidate_raw=5,
+        candidate_active=True,
+        cycle_sync_score_last_4s=0.85,
+        incumbent_cycles_last_4s=4,
+        candidate_cycles_last_4s=4,
+    )
+    assert kind == "same_exercise"
+    assert rule == "prior_synchronized_same_exercise"
+
 
 def _quiet() -> dict[str, AngleSample]:
     return {k: _obs(90.0) for k in PRODUCT_ANGLE_KEYS}
@@ -692,6 +706,45 @@ def test_still_moving_incumbent_does_not_add_mirror_count(fast_cfg):
         "incumbent_active_during_pending",
         "prior_synchronized_same_exercise",
     )
+    assert session._rep_offset is None
+
+
+def test_bilateral_knees_do_not_switch_when_both_keep_cycling(fast_cfg):
+    """Frontal squat: both knees flex together. A flat 300 ms slice must not hand off."""
+    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    lock_i = None
+    for i in range(300):
+        last = session.process_frame(
+            _frame("left_knee", _sine(i, amp=45.0, period=36)),
+            timestamp_ms=i * (1000 / 30),
+        )
+        if last.tracked_joint_changed:
+            lock_i = i
+            assert last.tracked_joint == "left_knee"
+            break
+    assert lock_i is not None
+
+    switches = 0
+    prev = last.reps
+    for i in range(lock_i + 1, lock_i + 360):
+        samples = _quiet()
+        samples["left_knee"] = _obs(_sine(i, amp=45.0, period=36))
+        # Partner peaks a few frames earlier, which is what opens the pending window.
+        samples["right_knee"] = _obs(_sine(i + 5, amp=42.0, period=36))
+        last = session.process_frame(samples, timestamp_ms=i * (1000 / 30))
+        if last.tracked_joint_changed:
+            switches += 1
+        assert last.tracked_joint == "left_knee"
+        assert last.reps >= prev
+        prev = last.reps
+        left_raw = int(session._select_detectors["left_knee"].rep_count)
+        right_raw = int(session._select_detectors["right_knee"].rep_count)
+        if session._credit_revealed or session._rep_offset is not None:
+            assert last.reps <= left_raw
+        if right_raw >= 2 and left_raw >= 2:
+            assert session._last_handoff_kind != "alternate_limb"
+    assert switches == 0
+    assert int(session._select_detectors["right_knee"].rep_count) >= 2
     assert session._rep_offset is None
 
 
