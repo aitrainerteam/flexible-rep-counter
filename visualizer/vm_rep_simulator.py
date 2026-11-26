@@ -1326,14 +1326,14 @@ def main() -> None:
         type=int,
         default=None,
         metavar="W",
-        help="Resize frame to this width before JPEG upload (0=no resize). Default: [predict].resize_width in rep_counter.toml",
+        help="Resize frame to this width before JPEG upload (0=no resize). Default: [predict].resize_width in app/client.toml",
     )
     parser.add_argument(
         "--jpeg-quality",
         type=int,
         default=None,
         metavar="Q",
-        help="JPEG quality 1-100 for uploads. Default: [predict].jpeg_quality in rep_counter.toml",
+        help="JPEG quality 1-100 for uploads. Default: [predict].jpeg_quality in app/client.toml",
     )
     parser.add_argument(
         "--no-validate-response",

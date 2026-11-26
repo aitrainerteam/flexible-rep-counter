@@ -10,7 +10,6 @@ from flexible_rep_counter.landmark_utils import (
     scale_landmarks_to_display,
 )
 from flexible_rep_counter.instrumentation import RepInstrumentationSettings
-from flexible_rep_counter.session import RepCounterSession
 from flexible_rep_counter.types import AngleSample, AngleStepResult, StepResult
 
 __all__ = [
@@ -27,3 +26,12 @@ __all__ = [
     "keypoints_numpy_to_landmarks",
     "scale_landmarks_to_display",
 ]
+
+
+def __getattr__(name: str):
+    # Importing the 2D session loads FLEXIBLE_REP_COUNTER_CONFIG; 3D-only consumers must not need it.
+    if name == "RepCounterSession":
+        from flexible_rep_counter.session import RepCounterSession
+
+        return RepCounterSession
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

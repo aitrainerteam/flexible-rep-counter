@@ -1,12 +1,10 @@
-"""Engine tuning from rep_counter.toml (see FLEXIBLE_REP_COUNTER_CONFIG or cwd/parents)."""
+"""2D engine tuning from the TOML file named by FLEXIBLE_REP_COUNTER_CONFIG (e.g. configs/yolo_2d.toml)."""
 from __future__ import annotations
 
 import os
 import sys
 from pathlib import Path
-from ipaddress import ip_address
 from typing import Any, Optional
-from urllib.parse import urlparse, urlunparse
 
 from dotenv import load_dotenv
 
@@ -25,28 +23,21 @@ def _toml_load_file(f: Any) -> dict:
     return tomli.load(f)
 
 
-def _resolve_rep_counter_toml() -> Any | None:
+def _resolve_rep_counter_toml() -> Path:
     env = os.environ.get("FLEXIBLE_REP_COUNTER_CONFIG", "").strip()
-    if env:
-        p = Path(env).expanduser()
-        return p.resolve() if p.is_file() else None
-    here = Path.cwd()
-    for d in [here, *here.parents]:
-        cand = d / "rep_counter.toml"
-        if cand.is_file():
-            return cand.resolve()
-    return None
+    if not env:
+        raise RuntimeError(
+            "FLEXIBLE_REP_COUNTER_CONFIG is not set; point it at the 2D engine TOML (e.g. configs/yolo_2d.toml)."
+        )
+    p = Path(env).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"FLEXIBLE_REP_COUNTER_CONFIG is not a file: {p}")
+    return p.resolve()
 
 
 def _load_rep_counter_cfg() -> dict:
-    src = _resolve_rep_counter_toml()
-    if src is None:
-        return {}
-    try:
-        with src.open("rb") as f:
-            return _toml_load_file(f)
-    except OSError:
-        return {}
+    with _resolve_rep_counter_toml().open("rb") as f:
+        return _toml_load_file(f)
 
 
 _REP_COUNTER_CFG = _load_rep_counter_cfg()
@@ -85,57 +76,6 @@ def _toml_bool(*keys: str, default: bool) -> bool:
         return v
     return default
 
-
-def _vm_netloc_host_port(hostname: str, port: int) -> str:
-    try:
-        if ip_address(hostname).version == 6:
-            return f"[{hostname}]:{port}"
-    except ValueError:
-        pass
-    return f"{hostname}:{port}"
-
-
-def _normalize_vm_base_url(url: str) -> str:
-    s = url.strip().rstrip("/")
-    if not s:
-        return s
-    p = urlparse(s)
-    if p.scheme:
-        if p.scheme == "http" and p.hostname is not None and p.port is None:
-            netloc = _vm_netloc_host_port(p.hostname, 8000)
-            out = urlunparse(("http", netloc, p.path, p.params, p.query, p.fragment))
-            return out.rstrip("/") or out
-        return s
-    synthetic = f"http://{s}"
-    p2 = urlparse(synthetic)
-    if p2.port is not None:
-        return synthetic
-    if p2.hostname is None:
-        return synthetic
-    netloc = _vm_netloc_host_port(p2.hostname, 8000)
-    out = urlunparse(("http", netloc, p2.path, p2.params, p2.query, p2.fragment))
-    return out.rstrip("/") or out
-
-
-def _vm_url_from_toml() -> Optional[str]:
-    t = _toml_val("vm", "direct_url")
-    if isinstance(t, str):
-        s = t.strip()
-        if s:
-            return _normalize_vm_base_url(s)
-    return None
-
-
-VM_BASE_URL = _vm_url_from_toml()
-VM_TIMEOUT_SEC = _toml_float("vm", "timeout_sec", default=5.0)
-VM_HEALTH_TIMEOUT_SEC = _toml_float("vm", "health_timeout_sec", default=5.0)
-PREDICT_RESIZE_WIDTH = _toml_int("predict", "resize_width", default=0)
-PREDICT_JPEG_QUALITY = _toml_int("predict", "jpeg_quality", default=85)
-# Fixed default; use `python main.py --no-validate-response` to skip JSON shape checks.
-PREDICT_VALIDATE_RESPONSE = True
-
-LOG_LEVEL = str(_toml_val("app", "log_level") or "DEBUG").strip().upper() or "DEBUG"
-DEBUG_CONSOLE_ENABLED = LOG_LEVEL == "DEBUG"
 
 DEFAULT_HYSTERESIS = _toml_float("rep", "hysteresis", default=5.0)
 DEFAULT_MIN_PEAK_DISTANCE = _toml_int("rep", "min_peak_distance", default=5)

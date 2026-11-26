@@ -169,7 +169,7 @@ def angle_keys_compatible(a: Optional[str], b: Optional[str]) -> bool:
 
 
 def _angle_selection_thresholds(angle_key: str) -> dict[str, float]:
-    """Modality gates from ``rep_counter.toml`` (``angle_deg`` / ``vertical_px``), then globals."""
+    """Modality gates from ``configs/yolo_2d.toml`` (``angle_deg`` / ``vertical_px``), then globals."""
     return get_angle_selection_modality_thresholds(signal_unit=angle_signal_unit(angle_key))
 
 

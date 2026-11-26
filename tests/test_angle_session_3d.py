@@ -48,13 +48,13 @@ def _sine(i: int, *, amp: float = 50.0, mid: float = 100.0, period: int = 20) ->
 
 @pytest.fixture
 def fast_cfg(tmp_path: Path):
-    src = Path(__file__).resolve().parents[1] / "rep_counter_3d.toml"
+    src = Path(__file__).resolve().parents[1] / "configs" / "nlf_3d.toml"
     text = src.read_text()
     text = text.replace("min_sec = 1.6", "min_sec = 0.3")
     text = text.replace("min_frames = 24", "min_frames = 10")
     text = text.replace("dominance_streak_frames = 18", "dominance_streak_frames = 4")
     text = text.replace("variance_fallback_sec = 10.0", "variance_fallback_sec = 1.2")
-    dest = tmp_path / "rep_counter_3d.toml"
+    dest = tmp_path / "nlf_3d.toml"
     dest.write_text(text)
     return load_cfg(dest)
 
@@ -99,7 +99,7 @@ def test_calculate_angle_3d_rejects_degenerate_and_nonfinite():
 
 
 def test_load_3d_config_strict_errors(tmp_path: Path):
-    good = (Path(__file__).resolve().parents[1] / "rep_counter_3d.toml").read_text()
+    good = (Path(__file__).resolve().parents[1] / "configs" / "nlf_3d.toml").read_text()
     extra_section = tmp_path / "extra_section.toml"
     extra_section.write_text(good + "\n[fallback_y_point]\nmin_sec = 1\n")
     with pytest.raises(ValueError, match="unknown sections"):

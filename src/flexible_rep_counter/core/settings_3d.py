@@ -1,4 +1,4 @@
-"""Strict loader for ``rep_counter_3d.toml``."""
+"""Strict loader for the 3D engine TOML named by FLEXIBLE_REP_COUNTER_3D_CONFIG (e.g. configs/nlf_3d.toml)."""
 from __future__ import annotations
 
 import os
@@ -6,8 +6,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 
 _ALLOWED_SECTIONS = frozenset({"rep", "angle_selection"})
 _REP_KEYS = {
@@ -55,21 +53,14 @@ def _toml_load_file(f: Any) -> dict:
 
 def resolve_3d_config_path() -> Path:
     env = os.environ.get("FLEXIBLE_REP_COUNTER_3D_CONFIG", "").strip()
-    if env:
-        p = Path(env).expanduser()
-        if not p.is_file():
-            raise FileNotFoundError(f"FLEXIBLE_REP_COUNTER_3D_CONFIG is not a file: {p}")
-        return p.resolve()
-    candidates = [_ROOT / "rep_counter_3d.toml"]
-    here = Path.cwd()
-    for d in [here, *here.parents]:
-        candidates.append(d / "rep_counter_3d.toml")
-    for cand in candidates:
-        if cand.is_file():
-            return cand.resolve()
-    raise FileNotFoundError(
-        "rep_counter_3d.toml not found. Set FLEXIBLE_REP_COUNTER_3D_CONFIG or place the file next to the package."
-    )
+    if not env:
+        raise RuntimeError(
+            "FLEXIBLE_REP_COUNTER_3D_CONFIG is not set; point it at the 3D engine TOML (e.g. configs/nlf_3d.toml)."
+        )
+    p = Path(env).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"FLEXIBLE_REP_COUNTER_3D_CONFIG is not a file: {p}")
+    return p.resolve()
 
 
 def _require_number(section: str, key: str, raw: Any, kind: type) -> float | int:

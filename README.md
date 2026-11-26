@@ -8,12 +8,12 @@ AI-powered fitness rep counter using computer vision pose estimation. It analyze
 - **Pose inference**: YOLO pose on a remote VM; client in [`app/vm_client.py`](app/vm_client.py) (`GET /health`, `POST /predict` multipart JPEG, benchmarking hooks).
 - **Runtime timing HUD**: Bottom-right panel shows VM timings (`roundtrip/upload/encode/inference`) plus local CPU stage timings from the rep engine (`session`, `detector`, `variance`) so you can watch jitter spikes in real time.
 - **Concurrency**: Main thread runs capture, overlay, and angle math; one background **worker thread** sends the latest frame to the VM (queue size 1) so slow network does not block the UI loop.
-- **Angle selection**: [`src/flexible_rep_counter/core/variance_angle_selector.py`](src/flexible_rep_counter/core/variance_angle_selector.py) scores per-joint angle variance over a buffer; the main loop also tracks **rep dominance** across joints (which angle’s peak detector counts the most reps) and can lock the leader after a streak. If dominance stays ambiguous, after `angle_selection.variance_fallback_sec` (in `rep_counter.toml`) the session may lock using pure **variance** selection when the retry window allows.
+- **Angle selection**: [`src/flexible_rep_counter/core/variance_angle_selector.py`](src/flexible_rep_counter/core/variance_angle_selector.py) scores per-joint angle variance over a buffer; the main loop also tracks **rep dominance** across joints (which angle’s peak detector counts the most reps) and can lock the leader after a streak. If dominance stays ambiguous, after `angle_selection.variance_fallback_sec` (in `configs/yolo_2d.toml`) the session may lock using pure **variance** selection when the retry window allows.
 - **Tracking**: The session continuously updates motion state for **all candidate joints** so handoff confidence can compare limbs safely. The user-facing count is still emitted from one active tracked joint at a time.
 - **Rep counting**: `PeakDetector` in [`src/flexible_rep_counter/core/math_engine.py`](src/flexible_rep_counter/core/math_engine.py)—hysteresis, peak/valley margins after calibration, rolling range gate, **retroactive replay** of the observation buffer through the detector, and certainty-based locking.
 - **Importable package**: Core logic lives under [`src/flexible_rep_counter/`](src/flexible_rep_counter/). OpenCV UI is in [`visualizer/opencv_runtime.py`](visualizer/opencv_runtime.py) (repo-only; run via [`main.py`](main.py)).
 - **Docs**: See [`ARCHITECTURE.md`](ARCHITECTURE.md) for full pipeline, call order, and math/selection details.
-- **UI**: OpenCV overlay; log verbosity follows `[app].log_level` in `rep_counter.toml` (stderr when `DEBUG`).
+- **UI**: OpenCV overlay; log verbosity follows `[app].log_level` in `app/client.toml` (stderr when `DEBUG`).
 
 ## Use as a library (other projects)
 
@@ -32,7 +32,7 @@ pip install -e "/path/to/flexible-rep-counter[viz]"
 
 ## 3D XYZ session (occlusion pilots)
 
-`AngleRepCounterSession` on branch `3d` counts eight named 3-point angles from raw XYZ (`calculate_angle_3d`). Config is `rep_counter_3d.toml` only (`[rep]` + `[angle_selection]`). The 2D `RepCounterSession` API remains for the live OpenCV app and is unused by the pilots.
+`AngleRepCounterSession` counts eight named 3-point angles from raw XYZ (`calculate_angle_3d`). Its config is [`configs/nlf_3d.toml`](configs/nlf_3d.toml) (`[rep]` + `[angle_selection]` only), loaded from the path in `FLEXIBLE_REP_COUNTER_3D_CONFIG`. The 2D `RepCounterSession` (YOLO server and the live OpenCV app) is unused by the pilots, and importing the 3D session does not require the 2D config.
 
 ```python
 from flexible_rep_counter import AngleRepCounterSession, AngleSample, calculate_angle_3d
@@ -96,10 +96,10 @@ pip install -e .          # register the flexible_rep_counter package
 ### Run
 
 ```bash
-python main.py
+FLEXIBLE_REP_COUNTER_CONFIG=configs/yolo_2d.toml python main.py
 ```
 
-Optional flags: `--no-health-check`, `--benchmark-log FILE`, `--resize-width W`, `--jpeg-quality Q`, `--no-validate-response` (defaults follow `[predict]` in `rep_counter.toml` for resize/quality; validation defaults to on unless this flag is set).
+Optional flags: `--no-health-check`, `--benchmark-log FILE`, `--resize-width W`, `--jpeg-quality Q`, `--no-validate-response` (defaults follow `[predict]` in `app/client.toml` for resize/quality; validation defaults to on unless this flag is set).
 
 ### Session flow
 
@@ -166,22 +166,34 @@ These gates are covered by `tests/test_dynamic_recalibration.py` and `tests/test
 
 ## Configuration
 
-**Source of truth:** [`rep_counter.toml`](rep_counter.toml) in the repo root, or the current working directory, or any parent directory. Set `FLEXIBLE_REP_COUNTER_CONFIG` to an absolute path to use a different file.
+Engine tuning lives in `configs/` on `main`, so a commit SHA pins both engine code and tuning:
 
-Sections:
+| File | Engine | Env var (required, no search path) |
+|------|--------|------------------------------------|
+| [`configs/yolo_2d.toml`](configs/yolo_2d.toml) | 2D `RepCounterSession` (YOLO) | `FLEXIBLE_REP_COUNTER_CONFIG` |
+| [`configs/nlf_3d.toml`](configs/nlf_3d.toml) | 3D `AngleRepCounterSession` (NLF) | `FLEXIBLE_REP_COUNTER_3D_CONFIG` |
+
+Each loader reads only its env var and raises if it is unset or the file is missing. The 2D settings load when `flexible_rep_counter.session` (or `RepCounterSession`) is first imported.
+
+The desktop client (`main.py`, `visualizer/`) reads [`app/client.toml`](app/client.toml) through [`app/config.py`](app/config.py):
 
 | Section | Role |
 |---------|------|
 | `[app]` | `log_level` (`DEBUG`, `INFO`, …) |
-| `[vm]` | `direct_url` (required for the visualizer), `timeout_sec`, `health_timeout_sec` |
+| `[vm]` | `direct_url`, `timeout_sec`, `health_timeout_sec` |
 | `[predict]` | `resize_width`, `jpeg_quality` |
+
+2D engine sections (`configs/yolo_2d.toml`):
+
+| Section | Role |
+|---------|------|
 | `[rep]` | Peak detector tuning: hysteresis, margins, calibration, `min_interval_ms`, etc. |
 | `[rep.vertical_px]` | Peak-detector overrides for vertical displacement signals (px), not per joint |
 | `[angle_selection]` | Selection window, dominance, `variance_fallback_sec`, global variance/range thresholds (`angle_deg`) |
 | `[angle_selection.vertical_px]` | Selection gates for vertical displacement candidates (`min_variance`, `min_range`, `second_best_ratio`) |
 | `[low_fps_safe_mode]` | Frame-interval thresholds, hysteresis, and `recalibration_attempts_per_entry` (joint switches allowed per safe-mode entry; alternate-limb carryover still suppressed) |
 
-The root `.env` is loaded for compatibility (e.g. `FLEXIBLE_REP_COUNTER_CONFIG`); tuning keys live in TOML, not duplicate env vars. Response validation for `/predict` is on by default in code; use `--no-validate-response` to disable.
+The 2D loader also loads the repo-root `.env` (overriding the process env) before reading `FLEXIBLE_REP_COUNTER_CONFIG`, so a local `.env` can set it for the desktop app; tuning keys live in TOML, not duplicate env vars. Response validation for `/predict` is on by default in code; use `--no-validate-response` to disable.
 
 ### VM API (client contract)
 

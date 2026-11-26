@@ -146,7 +146,7 @@ Returns `{ selectedAngle, source, tuningParams, debug }`. Used for **variance fa
 
 ## Configuration source of truth
 
-Tuning is loaded from **`rep_counter.toml`** (see **[`README.md`](README.md)**) in **[`flexible_rep_counter/core/settings.py`](src/flexible_rep_counter/core/settings.py)**; **[`app/config.py`](app/config.py)** re-exports those values and requires a non-empty **`[vm].direct_url`** for the visualizer.
+2D engine tuning is loaded from **[`configs/yolo_2d.toml`](configs/yolo_2d.toml)** by **[`flexible_rep_counter/core/settings.py`](src/flexible_rep_counter/core/settings.py)**, which reads only the path in **`FLEXIBLE_REP_COUNTER_CONFIG`** and raises if it is unset or missing. The 3D session reads **[`configs/nlf_3d.toml`](configs/nlf_3d.toml)** via **`FLEXIBLE_REP_COUNTER_3D_CONFIG`** in **[`core/settings_3d.py`](src/flexible_rep_counter/core/settings_3d.py)**. Desktop-client settings (`[app]`, `[vm]`, `[predict]`) come from **[`app/client.toml`](app/client.toml)** via **[`app/config.py`](app/config.py)**. See **[`README.md`](README.md)**.
 
 ---
 

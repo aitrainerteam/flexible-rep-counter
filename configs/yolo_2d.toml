@@ -1,23 +1,8 @@
-# Rep counter tuning. Set FLEXIBLE_REP_COUNTER_CONFIG to use another file.
+# 2D YOLO rep counter engine tuning. Loaded only from the path in FLEXIBLE_REP_COUNTER_CONFIG.
 
 # Live validation after enabling flags (pull session NDJSON, then):
 #   grep -E 'switch_debug|effective_min_range_gate|depth_recal_trigger_reason' events.ndjson
 # Enable order: primary_recovery_* → scale_change_pct / trigger_on_range_collapse → scale_relative_range_gate → min_closed_streak
-
-[app]
-log_level = "INFO"
-
-[vm]
-# YOLO pose API base URL (fixed; no env URL fallbacks).
-direct_url = "http://3.233.17.46:8000"
-timeout_sec = 5.0
-health_timeout_sec = 5.0
-
-[predict]
-# Max width (px) before JPEG encode; 0 = never downscale. Higher = sharper image / larger uploads; lower = faster, coarser pose.
-resize_width = 0
-# JPEG 1–100. Higher = better detail & larger payload; lower = smaller/faster but noisier keypoints.
-jpeg_quality = 85
 
 [rep]
 # After calibration: peak may fall this fraction of the calibrated ROM below the locked avg peak (0–1). E.g. ROM=50 deg and pct=0.50 → peak must be ≥ avg_peak − 25. Higher = tolerate more ROM drift; lower = stricter, may drop reps if form shifts.
@@ -68,6 +53,7 @@ reevaluate_every_sec = 0.75
 switch_min_sec = 1.5
 # Minimum displayed reps on the current joint before another runtime recalibration switch is allowed.
 # Collapsed-ROM recovery bypasses this cooldown (see range_collapse_ratio).
+# Preserve the existing AWS cooldown while updating the engine/schema.
 switch_min_reps = 10
 # Candidate variance must beat current tracked joint by this ratio to switch (unless current fails gate). Higher = stricter switching.
 # switch_variance_ratio = 1.2  # Temporarily disabled along with runtime recalibration/switching.

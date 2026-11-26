@@ -1,5 +1,5 @@
 # 3D XYZ angle-session tuning. One shared set for coco19 and smpl24.
-# Set FLEXIBLE_REP_COUNTER_3D_CONFIG to use another file.
+# Loaded only from the path in FLEXIBLE_REP_COUNTER_3D_CONFIG.
 
 [rep]
 peak_margin_pct = 0.50

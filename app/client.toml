@@ -1,0 +1,16 @@
+# Desktop OpenCV client settings (main.py / visualizer). Engine tuning lives in configs/.
+
+[app]
+log_level = "INFO"
+
+[vm]
+# YOLO pose API base URL (fixed; no env URL fallbacks).
+direct_url = "http://3.233.17.46:8000"
+timeout_sec = 5.0
+health_timeout_sec = 5.0
+
+[predict]
+# Max width (px) before JPEG encode; 0 = never downscale. Higher = sharper image / larger uploads; lower = faster, coarser pose.
+resize_width = 0
+# JPEG 1–100. Higher = better detail & larger payload; lower = smaller/faster but noisier keypoints.
+jpeg_quality = 85
