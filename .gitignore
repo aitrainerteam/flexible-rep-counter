@@ -204,3 +204,5 @@ yarn-error.log*
 *.dylib
 *.so
 *.a
+# Cursor
+.cursor/
