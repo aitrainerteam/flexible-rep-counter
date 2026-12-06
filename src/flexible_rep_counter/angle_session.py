@@ -478,6 +478,8 @@ class AngleRepCounterSession:
         self,
         samples: dict[str, AngleSample],
         timestamp_ms: float | None = None,
+        *,
+        frame_id: Optional[str] = None,
     ) -> AngleStepResult:
         parsed = require_product_samples(samples)
         self._frame_index += 1
@@ -510,7 +512,7 @@ class AngleRepCounterSession:
         if self.phase == "selecting":
             self._select_frames += 1
             for key, sample in parsed.items():
-                self._select_detectors[key].update(sample.value)
+                self._select_detectors[key].update(sample.value, frame_id=frame_id)
                 self._note_cycles(key, self._select_detectors[key], ts)
             lock_key = self._try_lock(ts)
             if lock_key is not None:
@@ -539,10 +541,10 @@ class AngleRepCounterSession:
         for key, sample in parsed.items():
             if key == joint:
                 continue
-            self._select_detectors[key].update(sample.value)
+            self._select_detectors[key].update(sample.value, frame_id=frame_id)
             self._note_cycles(key, self._select_detectors[key], ts)
         prev_reps = int(self._count_detector.rep_count)
-        self._count_detector.update(parsed[joint].value)
+        self._count_detector.update(parsed[joint].value, frame_id=frame_id)
         self._note_cycles(joint, self._count_detector, ts)
         if int(self._count_detector.rep_count) < prev_reps:
             raise RuntimeError("count detector lost reps")

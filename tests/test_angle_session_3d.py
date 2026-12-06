@@ -842,3 +842,21 @@ def test_samples_must_be_exactly_eight_product_keys(fast_cfg):
     session = AngleRepCounterSession(fast_cfg)
     with pytest.raises(ValueError, match="exactly the 8"):
         session.process_frame({"left_elbow": _obs(90.0)})
+
+
+def test_process_frame_propagates_frame_id_to_detectors(fast_cfg):
+    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    last = None
+    for i in range(120):
+        last = session.process_frame(
+            _frame("left_elbow", _sine(i, period=16)),
+            timestamp_ms=i * (1000 / 30),
+            frame_id=f"{i + 1}:fid-{i}",
+        )
+    assert last is not None and last.tracked_joint == "left_elbow"
+    det = session._count_detector
+    assert det is not None
+    assert det.peak_frame_ids and all(fid and ":fid-" in fid for fid in det.peak_frame_ids)
+    assert det.valley_frame_ids and all(fid and ":fid-" in fid for fid in det.valley_frame_ids)
+    assert det.peak_frame_ids[0] != det.valley_frame_ids[0]
+
