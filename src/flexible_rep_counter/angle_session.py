@@ -5,7 +5,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Optional
 
-from flexible_rep_counter.core.math_engine import PeakDetector
+from flexible_rep_counter.core.math_engine import PeakDetector, _validate_timestamp_ms
 from flexible_rep_counter.core.scalar_angle_selector import (
     PRODUCT_ANGLE_KEYS,
     compute_variances_from_histories,
@@ -172,9 +172,8 @@ class AngleRepCounterSession:
     partner detector is carried the same way as the first lock.
     """
 
-    def __init__(self, config: Angle3dConfig | None = None, *, fps_hint: float = 30.0) -> None:
+    def __init__(self, config: Angle3dConfig | None = None) -> None:
         self.cfg = config if config is not None else load_3d_config()
-        self.fps_hint = float(fps_hint) if fps_hint and fps_hint > 0 else 30.0
         self._reset_state()
 
     def _reset_state(self) -> None:
@@ -477,16 +476,18 @@ class AngleRepCounterSession:
     def process_frame(
         self,
         samples: dict[str, AngleSample],
-        timestamp_ms: float | None = None,
+        timestamp_ms: float,
         *,
         frame_id: Optional[str] = None,
     ) -> AngleStepResult:
         parsed = require_product_samples(samples)
+        ts = _validate_timestamp_ms(timestamp_ms)
+        if self._last_timestamp_ms is not None and ts < self._last_timestamp_ms:
+            raise ValueError(
+                f"timestamp_ms must be non-decreasing: got {ts} < {self._last_timestamp_ms}"
+            )
         self._frame_index += 1
         self._rose_this_frame = {k: False for k in PRODUCT_ANGLE_KEYS}
-        ts = float(timestamp_ms) if timestamp_ms is not None else (
-            (self._last_timestamp_ms or 0.0) + (1000.0 / self.fps_hint)
-        )
         usable = {k: s for k, s in parsed.items() if s.value is not None}
         if not usable:
             # Missing 3D samples are not stillness. Don't let the gap expire a
@@ -512,7 +513,9 @@ class AngleRepCounterSession:
         if self.phase == "selecting":
             self._select_frames += 1
             for key, sample in parsed.items():
-                self._select_detectors[key].update(sample.value, frame_id=frame_id)
+                self._select_detectors[key].update(
+                    sample.value, timestamp_ms=ts, frame_id=frame_id
+                )
                 self._note_cycles(key, self._select_detectors[key], ts)
             lock_key = self._try_lock(ts)
             if lock_key is not None:
@@ -541,10 +544,12 @@ class AngleRepCounterSession:
         for key, sample in parsed.items():
             if key == joint:
                 continue
-            self._select_detectors[key].update(sample.value, frame_id=frame_id)
+            self._select_detectors[key].update(
+                sample.value, timestamp_ms=ts, frame_id=frame_id
+            )
             self._note_cycles(key, self._select_detectors[key], ts)
         prev_reps = int(self._count_detector.rep_count)
-        self._count_detector.update(parsed[joint].value, frame_id=frame_id)
+        self._count_detector.update(parsed[joint].value, timestamp_ms=ts, frame_id=frame_id)
         self._note_cycles(joint, self._count_detector, ts)
         if int(self._count_detector.rep_count) < prev_reps:
             raise RuntimeError("count detector lost reps")

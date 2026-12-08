@@ -16,6 +16,7 @@ from flexible_rep_counter.core.math_engine import (
     PeakDetector,
     _mean_x_for_indices,
     _mean_y_for_indices,
+    _validate_timestamp_ms,
     calculate_from_type,
     calculate_scale_px_for_cfg,
     create_peak_detector,
@@ -160,8 +161,6 @@ LOW_FPS_RECALIBRATION_ATTEMPTS_PER_ENTRY = max(
 )
 LOW_FPS_GAP_SPIKE_MS = 200.0
 JOINT_SWITCH_SUPPRESS_RETROACTIVE_STEPS = 45
-REFERENCE_FPS_FOR_PEAK_DISTANCE = 12.0
-MIN_PEAK_DISTANCE_FLOOR = 2
 SELECTION_RELAX_MAX_SEC = 6.0
 SELECTION_MIN_DOMINANCE_FRACTION = 0.54
 SELECTION_MIN_FAMILY_DOMINANCE_FRACTION = 0.50
@@ -217,7 +216,7 @@ def _peak_detector_from_tuning(
     return create_peak_detector(
         smoothing_factor=float(tp.get("smoothingFactor", d["smoothingFactor"])),
         hysteresis=float(tp.get("hysteresis", d["hysteresis"])),
-        min_peak_distance=int(tp.get("minPeakDistance", d["minPeakDistance"])),
+        min_peak_distance_ms=float(tp.get("minPeakDistanceMs", d["minPeakDistanceMs"])),
         peak_margin_pct=float(tp.get("peakMarginPct", d["peakMarginPct"])),
         valley_margin_pct=float(tp.get("valleyMarginPct", d["valleyMarginPct"])),
         min_range_gate_degrees=float(tp.get("minRangeGate", d["minRangeGate"])),
@@ -229,7 +228,6 @@ def _peak_detector_from_tuning(
         calibration_force_extra_reps=int(
             tp.get("calibrationForceExtraReps", d["calibrationForceExtraReps"])
         ),
-        min_rep_interval_ms=float(tp.get("minRepIntervalMs", d["minRepIntervalMs"])),
     )
 
 
@@ -1071,6 +1069,7 @@ def _apply_locked_tracking(
     *,
     selection_detector: Optional[Any] = None,
     initial_angle_value: Optional[float] = None,
+    timestamp_ms: Optional[float] = None,
 ) -> None:
     run_state["selected_angle"] = selected_angle
     run_state["selected_config"] = COMMON_ANGLES[selected_angle]
@@ -1084,8 +1083,11 @@ def _apply_locked_tracking(
     if isinstance(initial_angle_value, (int, float)):
         angle_seed = float(initial_angle_value)
         if angle_seed == angle_seed:
+            if timestamp_ms is None:
+                raise ValueError("timestamp_ms is required when initial_angle_value is provided")
             det.update(
                 angle_seed,
+                timestamp_ms=timestamp_ms,
                 frame_id=run_state.get("_current_frame_id"),
             )
     run_state["peak_detector"] = det
@@ -1229,44 +1231,11 @@ def _ledger_cumulative_reps(
     return cumulative_shown, cumulative_raw
 
 
-def _effective_min_peak_distance(base: int, run_state: dict[str, Any]) -> int:
-    fps = run_state.get("low_fps_effective_fps")
-    if not isinstance(fps, (int, float)) or fps <= 0:
-        return base
-    scaled = int(round(base * REFERENCE_FPS_FOR_PEAK_DISTANCE / float(fps)))
-    return max(MIN_PEAK_DISTANCE_FLOOR, scaled)
-
-
-def _apply_fps_scaled_peak_distance(
-    run_state: dict[str, Any],
-    joint_states: dict[str, JointMotionState],
-    *,
-    peak_detector: Optional[Any] = None,
-) -> None:
-    base = int(
-        (run_state.get("tuning_params") or DEFAULT_TUNING_PARAMS).get(
-            "minPeakDistance", DEFAULT_TUNING_PARAMS["minPeakDistance"]
-        )
-    )
-    effective = _effective_min_peak_distance(base, run_state)
-    if int(run_state.get("_last_applied_min_peak_distance") or -1) == effective:
-        return
-    run_state["_last_applied_min_peak_distance"] = effective
-    for state in joint_states.values():
-        det = state.detector
-        if det is not None and hasattr(det, "min_peak_distance"):
-            det.min_peak_distance = effective
-    active = peak_detector
-    if active is not None and hasattr(active, "min_peak_distance"):
-        active.min_peak_distance = effective
-
-
 def _init_ledger_guard_state(run_state: dict[str, Any]) -> None:
     run_state["tracking_step_count"] = 0
     run_state["suppress_retroactive_credit_until_step"] = 0
     run_state["last_joint_switch_step"] = 0
     run_state["rep_count_shown_floor"] = 0
-    run_state["_last_applied_min_peak_distance"] = -1
 
 
 def _percentile_nearest(sorted_values: list[float], pct: float) -> float:
@@ -1863,6 +1832,7 @@ class RepCounterSession:
             "low_fps_effective_fps": None,
             "low_fps_recalibration_attempt_remaining": 0,
             "_prev_calibration_complete": None,
+            "_last_timestamp_ms": None,
         }
         _init_ledger_guard_state(self._run_state)
         _clear_pending_switch(self._run_state)
@@ -1875,6 +1845,7 @@ class RepCounterSession:
         """Mark session as started (visualizer Start button)."""
         self._run_state["started"] = True
         self._run_state["started_at"] = wall_time if wall_time is not None else time.time()
+        self._run_state["_last_timestamp_ms"] = None
         self._run_state["selection_last_attempt"] = None
         self._run_state["selection_last_reevaluate_at"] = None
         self._run_state["selection_last_switch_at"] = None
@@ -2317,7 +2288,7 @@ class RepCounterSession:
         self,
         landmarks: Optional[list[dict]],
         *,
-        timestamp_ms: Optional[float] = None,
+        timestamp_ms: float,
         wall_time_s: Optional[float] = None,
         trace_context: Optional[dict[str, Any]] = None,
         frame_id: Optional[str] = None,
@@ -2326,18 +2297,26 @@ class RepCounterSession:
         Process one frame of 17 COCO landmarks (after any resolution scaling).
 
         ``landmarks`` may be None when no pose is detected.
+        ``timestamp_ms`` is required, finite, and non-decreasing across steps.
         ``frame_id`` is an optional caller-owned image id stamped onto accepted extrema.
         """
+        ts = _validate_timestamp_ms(timestamp_ms)
         if not self._run_state.get("started"):
             return _idle_result()
 
+        rs = self._run_state
+        prev_ts = rs.get("_last_timestamp_ms")
+        if prev_ts is not None and ts < float(prev_ts):
+            raise ValueError(
+                f"timestamp_ms must be non-decreasing: got {ts} < {float(prev_ts)}"
+            )
+        rs["_last_timestamp_ms"] = ts
+
         now = wall_time_s if wall_time_s is not None else time.time()
-        ts = timestamp_ms if timestamp_ms is not None else now * 1000.0
         t_step_start = time.perf_counter()
         step_frame_id = (frame_id or "").strip() or None
-        self._run_state["_current_frame_id"] = step_frame_id
+        rs["_current_frame_id"] = step_frame_id
 
-        rs = self._run_state
         tuning_params = rs["tuning_params"]
         default_tuning = DEFAULT_TUNING_PARAMS
         _update_low_fps_health(rs)
@@ -2350,7 +2329,7 @@ class RepCounterSession:
                 {"event": "pose_dropped", "reason": "no_pose", "reason_detail": {}},
             )
             if rs.get("selected_angle") is not None and rs.get("peak_detector") is not None:
-                tr = self._build_tracking_step_result(rs, None)
+                tr = self._build_tracking_step_result(rs, None, timestamp_ms=ts)
                 out = replace(tr, status_message=f"No pose - {tr.status_message}")
                 self._finalize_instrumentation_tracking(
                     trace_context,
@@ -2448,7 +2427,7 @@ class RepCounterSession:
                     joint_states[ak],
                     val,
                     conf,
-                    int(ts),
+                    ts,
                     min_confidence=_angle_confidence_threshold(cfg),
                     scale_px=scale_px,
                     frame_id=step_frame_id,
@@ -2460,7 +2439,6 @@ class RepCounterSession:
                 lm,
             )
             perf_ms["detector_update_ms"] = (time.perf_counter() - t_det) * 1000.0
-            _apply_fps_scaled_peak_distance(rs, joint_states)
 
             rep_counts_sel = {ak: d.get_rep_count() for ak, d in sdba.items()}
             fallback_armed = bool(rs.get("fallback_armed"))
@@ -2658,6 +2636,7 @@ class RepCounterSession:
                     tuning_params,
                     selection_detector=sdba.get(lock_angle),
                     initial_angle_value=selecting_angle_values.get(lock_angle),
+                    timestamp_ms=ts,
                 )
                 locked_this_frame = True
                 self._sync_detector_instrumentation_flags()
@@ -2684,6 +2663,7 @@ class RepCounterSession:
                         tuning_params,
                         selection_detector=sdba.get(lock_angle),
                         initial_angle_value=selecting_angle_values.get(lock_angle),
+                        timestamp_ms=ts,
                     )
                     locked_this_frame = True
                     self._sync_detector_instrumentation_flags()
@@ -2705,6 +2685,7 @@ class RepCounterSession:
                             tuning_params,
                             selection_detector=sdba.get(lock_angle),
                             initial_angle_value=selecting_angle_values.get(lock_angle),
+                            timestamp_ms=ts,
                         )
                         locked_this_frame = True
                         self._sync_detector_instrumentation_flags()
@@ -2808,11 +2789,6 @@ class RepCounterSession:
             for ak, cfg in COMMON_ANGLES.items()
         }
         _update_angle_histories_for_frame(angle_histories, tracking_angle_values, lm)
-        _apply_fps_scaled_peak_distance(
-            rs,
-            joint_states,
-            peak_detector=rs.get("peak_detector"),
-        )
         _apply_scale_relative_range_gate(
             rs,
             joint_states,
@@ -2828,7 +2804,7 @@ class RepCounterSession:
                 joint_states[ak],
                 val,
                 conf,
-                int(ts),
+                ts,
                 min_confidence=_angle_confidence_threshold(cfg),
                 scale_px=scale_px,
                 frame_id=step_frame_id,
@@ -3426,6 +3402,7 @@ class RepCounterSession:
         out = self._build_tracking_step_result(
             rs,
             angle_value,
+            timestamp_ms=ts,
             detector_output=selected_output,
             tracked_joint_changed=switched_to is not None,
             selection_debug={
@@ -3453,6 +3430,7 @@ class RepCounterSession:
         rs: dict[str, Any],
         angle_value: Optional[float],
         *,
+        timestamp_ms: Optional[float] = None,
         detector_output: Optional[dict[str, Any]] = None,
         tracked_joint_changed: bool = False,
         selection_debug: Optional[dict[str, Any]] = None,
@@ -3476,14 +3454,16 @@ class RepCounterSession:
         avg_valley: Optional[float] = None
 
         if peak_detector is not None:
-            out = (
-                detector_output
-                if detector_output is not None
-                else peak_detector.update(
+            if detector_output is not None:
+                out = detector_output
+            else:
+                if timestamp_ms is None:
+                    raise ValueError("timestamp_ms is required when updating peak_detector")
+                out = peak_detector.update(
                     angle_value,
+                    timestamp_ms=timestamp_ms,
                     frame_id=rs.get("_current_frame_id"),
                 )
-            )
             rep_count = int(out.get("repCount", 0) or 0)
             primary_rep_count = rep_count
             state_str = str(out.get("state", "—"))

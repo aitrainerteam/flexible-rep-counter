@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import math
-import time
 from collections import deque
 from typing import Any, Optional, Sequence
 
@@ -314,8 +313,26 @@ def _stddev(values: Sequence[float]) -> float:
     return float(np.std(arr))
 
 
+def _validate_non_negative_ms(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
+    out = float(value)
+    if not math.isfinite(out) or out < 0.0:
+        raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
+    return out
+
+
+def _validate_timestamp_ms(timestamp_ms: Any) -> float:
+    if isinstance(timestamp_ms, bool) or not isinstance(timestamp_ms, (int, float)):
+        raise ValueError(f"timestamp_ms must be a finite number, got {timestamp_ms!r}")
+    ts = float(timestamp_ms)
+    if not math.isfinite(ts):
+        raise ValueError(f"timestamp_ms must be a finite number, got {timestamp_ms!r}")
+    return ts
+
+
 class PeakDetector:
-    """State machine: NEUTRAL -> GOING_UP/GOING_DOWN; peaks/valleys with hysteresis and min distance.
+    """State machine: NEUTRAL -> GOING_UP/GOING_DOWN; peaks/valleys with hysteresis and time spacing.
     First `calibration_reps` reps record peaks/valleys without margin checks; then averages are locked
     and subsequent peaks/valleys must fall within a percentage of the calibrated ROM from those baselines.
     ``peak_margin_pct`` / ``valley_margin_pct`` express tolerance as a fraction (0–1) of the locked
@@ -324,13 +341,14 @@ class PeakDetector:
     min_range_gate_degrees (avoids false reps from tiny oscillations; window is not monotonic global min/max).
     Optional per-frame delta deadband: if |angle - last_passed| is below the threshold, the previous
     passed value is reused before EMA smoothing (suppresses sub-threshold jitter from entering the smoother).
-    Optional min_rep_interval_ms: suppresses rep increments when two reps would be counted too close in time."""
+    ``min_peak_distance_ms`` enforces a minimum elapsed time between consecutive accepted extremum
+    confirmations so half-cycle spacing is invariant to frame rate."""
 
     def __init__(
         self,
         smoothing_factor: float = 0.3,
         hysteresis: float = 3.0,
-        min_peak_distance: int = 10,
+        min_peak_distance_ms: float = 250.0,
         peak_margin_pct: float = 0.50,
         valley_margin_pct: float = 0.50,
         min_range_gate_degrees: float = 15.0,
@@ -342,17 +360,17 @@ class PeakDetector:
         calibration_reps: int = 3,
         calibration_certainty: float = 0.65,
         calibration_force_extra_reps: int = 2,
-        min_rep_interval_ms: float = 300.0,
     ):
         self.smoothing_factor = smoothing_factor
         self.hysteresis = hysteresis
-        self.min_peak_distance = min_peak_distance
+        self.min_peak_distance_ms = _validate_non_negative_ms(
+            "min_peak_distance_ms", min_peak_distance_ms
+        )
         self.peak_margin_pct = max(0.0, min(1.0, float(peak_margin_pct)))
         self.valley_margin_pct = max(0.0, min(1.0, float(valley_margin_pct)))
         self.calibration_reps = max(1, int(calibration_reps))
         self.calibration_certainty = max(0.0, min(1.0, float(calibration_certainty)))
         self.calibration_force_extra_reps = max(0, int(calibration_force_extra_reps))
-        self.min_rep_interval_ms = max(0.0, float(min_rep_interval_ms))
         self.min_range_gate_degrees = min_range_gate_degrees
         self.delta_deadband_degrees = max(0.0, float(delta_deadband_degrees))
         self.range_window_frames = max(1, int(range_window_frames))
@@ -364,7 +382,6 @@ class PeakDetector:
         self._last_range_gate_open: bool = True
         self.state = PEAK_STATE_NEUTRAL
         self.smoothed_value: Optional[float] = None
-        self.last_peak_frame = -min_peak_distance
         self.frame_count = 0
         self.rep_count = 0
         self.neutral_frame_count = 0
@@ -381,7 +398,8 @@ class PeakDetector:
         self._calibrated: bool = False
         self._calibrated_avg_peak: Optional[float] = None
         self._calibrated_avg_valley: Optional[float] = None
-        self._last_rep_time_ms: Optional[float] = None
+        self._last_event_timestamp_ms: Optional[float] = None
+        self._last_timestamp_ms: Optional[float] = None
         # Observation-only instrumentation (see drain_instrumentation_events).
         self.instrumentation_enabled: bool = False
         self._instrumentation_events: list[dict[str, Any]] = []
@@ -494,22 +512,28 @@ class PeakDetector:
     def _range_gate_allows_rep_recording(self) -> bool:
         return self._last_range_gate_open
 
-    def _record_peak_on_reversal(self) -> tuple[Optional[float], bool, Optional[float], Optional[str]]:
+    def _record_peak_on_reversal(
+        self,
+        timestamp_ms: float,
+    ) -> tuple[Optional[float], bool, Optional[float], Optional[str]]:
         """Append a peak at end of GOING_UP; may increment rep_count.
 
         Returns (counted_peak, rep_completed, reversal_peak, block_reason). The
         reversal value is exposed even when old calibration margins reject the
         rep, so recalibration can still see strong new motion.
         """
-        if self.frame_count - self.last_peak_frame < self.min_peak_distance:
+        if (
+            self._last_event_timestamp_ms is not None
+            and (timestamp_ms - self._last_event_timestamp_ms) < self.min_peak_distance_ms
+        ):
             self._instr_emit(
                 {
                     "event": "rep_block",
                     "kind": "peak",
                     "reason": "min_peak_distance_block",
-                    "frame_count": self.frame_count,
-                    "last_peak_frame": self.last_peak_frame,
-                    "min_peak_distance": self.min_peak_distance,
+                    "timestamp_ms": timestamp_ms,
+                    "last_event_timestamp_ms": self._last_event_timestamp_ms,
+                    "min_peak_distance_ms": self.min_peak_distance_ms,
                 }
             )
             return None, False, None, "min_peak_distance_block"
@@ -523,15 +547,6 @@ class PeakDetector:
                 and self.current_peak_value >= self._calibrated_avg_peak - self.peak_margin_pct * rom
             )
         gate_ok = self._range_gate_allows_rep_recording()
-        interval_ok = True
-        new_rep_count_if = min(len(self.peaks) + 1, len(self.valleys))
-        rep_would_increment = new_rep_count_if > self.rep_count
-        now_ms = time.time() * 1000.0
-        if rep_would_increment and self.min_rep_interval_ms > 0:
-            if self._last_rep_time_ms is not None and (
-                now_ms - self._last_rep_time_ms
-            ) < self.min_rep_interval_ms:
-                interval_ok = False
         allow_record_while_gate_closed = (not self._calibrated) and (not gate_ok)
         if not (within_margin and (gate_ok or allow_record_while_gate_closed)):
             if not within_margin:
@@ -555,13 +570,12 @@ class PeakDetector:
         detected_peak = self.current_peak_value
         self.peaks.append(self.current_peak_value)
         self.peak_frame_ids.append(self.current_peak_frame_id)
-        self.last_peak_frame = self.frame_count
+        self._last_event_timestamp_ms = timestamp_ms
         new_rep_count = min(len(self.peaks), len(self.valleys))
         rep_completed = False
-        if new_rep_count > self.rep_count and gate_ok and interval_ok:
+        if new_rep_count > self.rep_count and gate_ok:
             self.rep_count = new_rep_count
             rep_completed = True
-            self._last_rep_time_ms = now_ms
             self._instr_emit(
                 {
                     "event": "rep_increment",
@@ -573,33 +587,15 @@ class PeakDetector:
                 }
             )
         elif new_rep_count > self.rep_count:
-            if not gate_ok:
-                self._instr_emit(
-                    {
-                        "event": "rep_block",
-                        "kind": "peak",
-                        "reason": "range_gate_closed",
-                        "rep_count_after_extrema": new_rep_count,
-                        "rep_count": self.rep_count,
-                    }
-                )
-            elif not interval_ok:
-                # Half-cycle preview already surfaced this rep; commit it instead of
-                # blocking and letting the display snap back on the next frame.
-                self.rep_count = new_rep_count
-                rep_completed = True
-                self._last_rep_time_ms = now_ms
-                self._instr_emit(
-                    {
-                        "event": "rep_increment",
-                        "kind": "peak",
-                        "rep_count": self.rep_count,
-                        "peak_value": float(detected_peak) if detected_peak is not None else None,
-                        "rolling_range": self._last_rolling_range,
-                        "range_gate_open": gate_ok,
-                        "min_interval_relaxed": True,
-                    }
-                )
+            self._instr_emit(
+                {
+                    "event": "rep_block",
+                    "kind": "peak",
+                    "reason": "range_gate_closed",
+                    "rep_count_after_extrema": new_rep_count,
+                    "rep_count": self.rep_count,
+                }
+            )
         else:
             self._instr_emit(
                 {
@@ -613,20 +609,26 @@ class PeakDetector:
         self._maybe_lock_calibration()
         return detected_peak, rep_completed, detected_peak, None
 
-    def _record_valley_on_reversal(self) -> tuple[Optional[float], bool, Optional[float], Optional[str]]:
+    def _record_valley_on_reversal(
+        self,
+        timestamp_ms: float,
+    ) -> tuple[Optional[float], bool, Optional[float], Optional[str]]:
         """Append a valley at end of GOING_DOWN; may increment rep_count.
 
         Returns (counted_valley, rep_completed, reversal_valley, block_reason).
         """
-        if self.frame_count - self.last_peak_frame < self.min_peak_distance:
+        if (
+            self._last_event_timestamp_ms is not None
+            and (timestamp_ms - self._last_event_timestamp_ms) < self.min_peak_distance_ms
+        ):
             self._instr_emit(
                 {
                     "event": "rep_block",
                     "kind": "valley",
                     "reason": "min_peak_distance_block",
-                    "frame_count": self.frame_count,
-                    "last_peak_frame": self.last_peak_frame,
-                    "min_peak_distance": self.min_peak_distance,
+                    "timestamp_ms": timestamp_ms,
+                    "last_event_timestamp_ms": self._last_event_timestamp_ms,
+                    "min_peak_distance_ms": self.min_peak_distance_ms,
                 }
             )
             return None, False, None, "min_peak_distance_block"
@@ -640,15 +642,6 @@ class PeakDetector:
                 and self.current_valley_value <= self._calibrated_avg_valley + self.valley_margin_pct * rom
             )
         gate_ok = self._range_gate_allows_rep_recording()
-        interval_ok = True
-        new_rep_count_if = min(len(self.peaks), len(self.valleys) + 1)
-        rep_would_increment = new_rep_count_if > self.rep_count
-        now_ms = time.time() * 1000.0
-        if rep_would_increment and self.min_rep_interval_ms > 0:
-            if self._last_rep_time_ms is not None and (
-                now_ms - self._last_rep_time_ms
-            ) < self.min_rep_interval_ms:
-                interval_ok = False
         allow_record_while_gate_closed = (not self._calibrated) and (not gate_ok)
         if not (within_margin and (gate_ok or allow_record_while_gate_closed)):
             if not within_margin:
@@ -672,13 +665,12 @@ class PeakDetector:
         detected_valley = self.current_valley_value
         self.valleys.append(self.current_valley_value)
         self.valley_frame_ids.append(self.current_valley_frame_id)
-        self.last_peak_frame = self.frame_count
+        self._last_event_timestamp_ms = timestamp_ms
         new_rep_count = min(len(self.peaks), len(self.valleys))
         rep_completed = False
-        if new_rep_count > self.rep_count and gate_ok and interval_ok:
+        if new_rep_count > self.rep_count and gate_ok:
             self.rep_count = new_rep_count
             rep_completed = True
-            self._last_rep_time_ms = now_ms
             self._instr_emit(
                 {
                     "event": "rep_increment",
@@ -690,31 +682,15 @@ class PeakDetector:
                 }
             )
         elif new_rep_count > self.rep_count:
-            if not gate_ok:
-                self._instr_emit(
-                    {
-                        "event": "rep_block",
-                        "kind": "valley",
-                        "reason": "range_gate_closed",
-                        "rep_count_after_extrema": new_rep_count,
-                        "rep_count": self.rep_count,
-                    }
-                )
-            elif not interval_ok:
-                self.rep_count = new_rep_count
-                rep_completed = True
-                self._last_rep_time_ms = now_ms
-                self._instr_emit(
-                    {
-                        "event": "rep_increment",
-                        "kind": "valley",
-                        "rep_count": self.rep_count,
-                        "valley_value": float(detected_valley) if detected_valley is not None else None,
-                        "rolling_range": self._last_rolling_range,
-                        "range_gate_open": gate_ok,
-                        "min_interval_relaxed": True,
-                    }
-                )
+            self._instr_emit(
+                {
+                    "event": "rep_block",
+                    "kind": "valley",
+                    "reason": "range_gate_closed",
+                    "rep_count_after_extrema": new_rep_count,
+                    "rep_count": self.rep_count,
+                }
+            )
         else:
             self._instr_emit(
                 {
@@ -732,8 +708,15 @@ class PeakDetector:
         self,
         raw_value: Optional[float],
         *,
+        timestamp_ms: float,
         frame_id: Optional[str] = None,
     ) -> dict[str, Any]:
+        ts = _validate_timestamp_ms(timestamp_ms)
+        if self._last_timestamp_ms is not None and ts < self._last_timestamp_ms:
+            raise ValueError(
+                f"timestamp_ms must be non-decreasing: got {ts} < {self._last_timestamp_ms}"
+            )
+        self._last_timestamp_ms = ts
         fid = (frame_id or "").strip() or None
         if raw_value is None:
             self._last_debanded_pass = None
@@ -801,7 +784,7 @@ class PeakDetector:
                 self.current_peak_value = self.smoothed_value
                 self.current_peak_frame_id = fid
             elif self.smoothed_value < self.current_peak_value - self.hysteresis:
-                dp, rc, rp, block_reason = self._record_peak_on_reversal()
+                dp, rc, rp, block_reason = self._record_peak_on_reversal(ts)
                 if dp is not None:
                     detected_peak = dp
                 if rp is not None:
@@ -819,7 +802,7 @@ class PeakDetector:
                 self.current_valley_value = self.smoothed_value
                 self.current_valley_frame_id = fid
             elif self.smoothed_value > self.current_valley_value + self.hysteresis:
-                dv, rc, rv, block_reason = self._record_valley_on_reversal()
+                dv, rc, rv, block_reason = self._record_valley_on_reversal(ts)
                 if dv is not None:
                     detected_valley = dv
                 if rv is not None:
@@ -883,7 +866,6 @@ class PeakDetector:
     def reset(self) -> None:
         self.state = PEAK_STATE_NEUTRAL
         self.smoothed_value = None
-        self.last_peak_frame = -self.min_peak_distance
         self.frame_count = 0
         self.rep_count = 0
         self.neutral_frame_count = 0
@@ -902,13 +884,13 @@ class PeakDetector:
         self._calibrated = False
         self._calibrated_avg_peak = None
         self._calibrated_avg_valley = None
-        self._last_rep_time_ms = None
+        self._last_event_timestamp_ms = None
+        self._last_timestamp_ms = None
         self._instrumentation_events.clear()
 
     def reset_calibration_preserve_reps(self) -> None:
         self.state = PEAK_STATE_NEUTRAL
         self.smoothed_value = None
-        self.last_peak_frame = -self.min_peak_distance
         self.neutral_frame_count = 0
         self.peaks.clear()
         self.valleys.clear()
@@ -925,6 +907,7 @@ class PeakDetector:
         self._calibrated = False
         self._calibrated_avg_peak = None
         self._calibrated_avg_valley = None
+        self._last_event_timestamp_ms = None
         self._instrumentation_events.clear()
 
     def get_state(self) -> dict[str, Any]:
@@ -951,7 +934,7 @@ class PeakDetector:
 def create_peak_detector(
     smoothing_factor: float = 0.3,
     hysteresis: float = 3.0,
-    min_peak_distance: int = 10,
+    min_peak_distance_ms: float = 250.0,
     peak_margin_pct: float = 0.50,
     valley_margin_pct: float = 0.50,
     min_range_gate_degrees: float = 15.0,
@@ -963,12 +946,11 @@ def create_peak_detector(
     calibration_reps: int = 3,
     calibration_certainty: float = 0.65,
     calibration_force_extra_reps: int = 2,
-    min_rep_interval_ms: float = 400.0,
 ) -> PeakDetector:
     return PeakDetector(
         smoothing_factor=smoothing_factor,
         hysteresis=hysteresis,
-        min_peak_distance=min_peak_distance,
+        min_peak_distance_ms=min_peak_distance_ms,
         peak_margin_pct=peak_margin_pct,
         valley_margin_pct=valley_margin_pct,
         min_range_gate_degrees=min_range_gate_degrees,
@@ -980,23 +962,7 @@ def create_peak_detector(
         calibration_reps=calibration_reps,
         calibration_certainty=calibration_certainty,
         calibration_force_extra_reps=calibration_force_extra_reps,
-        min_rep_interval_ms=min_rep_interval_ms,
     )
-
-
-def replay_angle_series_on_peak_detector(
-    detector: PeakDetector,
-    values: Sequence[Optional[float]],
-) -> dict[str, Any]:
-    """Feed a calibration-window angle series through the detector (same logic as live updates).
-
-    Includes None samples like the main loop so frame_count and deadband behavior match live.
-    Populates peaks, valleys, rep_count, and locks calibration when rep_count reaches calibration_reps.
-    """
-    last: dict[str, Any] = {}
-    for v in values:
-        last = detector.update(v)
-    return last
 
 
 # -----------------------------------------------------------------------------

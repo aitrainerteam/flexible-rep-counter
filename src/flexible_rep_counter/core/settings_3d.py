@@ -1,6 +1,7 @@
 """Strict loader for the 3D engine TOML named by FLEXIBLE_REP_COUNTER_3D_CONFIG (e.g. configs/nlf_3d.toml)."""
 from __future__ import annotations
 
+import math
 import os
 import sys
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ _REP_KEYS = {
     "peak_margin_pct": float,
     "valley_margin_pct": float,
     "hysteresis": float,
-    "min_peak_distance": int,
+    "min_peak_distance_ms": float,
     "min_range_gate": float,
     "range_window_frames": int,
     "range_min_samples": int,
@@ -20,7 +21,6 @@ _REP_KEYS = {
     "calibration_reps": int,
     "calibration_certainty": float,
     "calibration_force_extra_reps": int,
-    "min_interval_ms": float,
     "smoothing_factor": float,
 }
 _SELECTION_KEYS = {
@@ -94,7 +94,7 @@ class Angle3dConfig:
     peak_margin_pct: float
     valley_margin_pct: float
     hysteresis: float
-    min_peak_distance: int
+    min_peak_distance_ms: float
     min_range_gate: float
     range_window_frames: int
     range_min_samples: int
@@ -102,7 +102,6 @@ class Angle3dConfig:
     calibration_reps: int
     calibration_certainty: float
     calibration_force_extra_reps: int
-    min_interval_ms: float
     smoothing_factor: float
     min_sec: float
     min_frames: int
@@ -123,7 +122,7 @@ class Angle3dConfig:
         return {
             "smoothing_factor": self.smoothing_factor,
             "hysteresis": self.hysteresis,
-            "min_peak_distance": self.min_peak_distance,
+            "min_peak_distance_ms": self.min_peak_distance_ms,
             "peak_margin_pct": self.peak_margin_pct,
             "valley_margin_pct": self.valley_margin_pct,
             "min_range_gate_degrees": self.min_range_gate,
@@ -133,7 +132,6 @@ class Angle3dConfig:
             "calibration_reps": self.calibration_reps,
             "calibration_certainty": self.calibration_certainty,
             "calibration_force_extra_reps": self.calibration_force_extra_reps,
-            "min_rep_interval_ms": self.min_interval_ms,
         }
 
 
@@ -151,6 +149,9 @@ def load_3d_config(path: Path | None = None) -> Angle3dConfig:
         raise ValueError(f"{src} missing required sections: {sorted(missing_sections)}")
     rep = _parse_section("rep", raw["rep"], _REP_KEYS)
     sel = _parse_section("angle_selection", raw["angle_selection"], _SELECTION_KEYS)
+    min_peak_distance_ms = float(rep["min_peak_distance_ms"])
+    if not math.isfinite(min_peak_distance_ms) or min_peak_distance_ms < 0.0:
+        raise ValueError("[rep].min_peak_distance_ms must be finite and >= 0")
     if not (0.0 <= float(rep["peak_margin_pct"]) <= 1.0):
         raise ValueError("[rep].peak_margin_pct must be in [0, 1]")
     if not (0.0 <= float(rep["valley_margin_pct"]) <= 1.0):
@@ -166,7 +167,7 @@ def load_3d_config(path: Path | None = None) -> Angle3dConfig:
         peak_margin_pct=float(rep["peak_margin_pct"]),
         valley_margin_pct=float(rep["valley_margin_pct"]),
         hysteresis=float(rep["hysteresis"]),
-        min_peak_distance=int(rep["min_peak_distance"]),
+        min_peak_distance_ms=min_peak_distance_ms,
         min_range_gate=float(rep["min_range_gate"]),
         range_window_frames=int(rep["range_window_frames"]),
         range_min_samples=int(rep["range_min_samples"]),
@@ -174,7 +175,6 @@ def load_3d_config(path: Path | None = None) -> Angle3dConfig:
         calibration_reps=int(rep["calibration_reps"]),
         calibration_certainty=float(rep["calibration_certainty"]),
         calibration_force_extra_reps=int(rep["calibration_force_extra_reps"]),
-        min_interval_ms=float(rep["min_interval_ms"]),
         smoothing_factor=float(rep["smoothing_factor"]),
         min_sec=float(sel["min_sec"]),
         min_frames=int(sel["min_frames"]),

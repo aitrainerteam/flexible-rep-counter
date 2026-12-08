@@ -11,8 +11,8 @@ peak_margin_pct = 0.50
 valley_margin_pct = 0.50
 # Degrees smoothed angle must move past a running extremum to flip up/down state. Tuned slightly lower for ~12 FPS local input.
 hysteresis = 16
-# Minimum frames since last peak/valley event before another can register. Slightly lower to reduce min_peak_distance blocks at ~12 FPS.
-min_peak_distance = 4
+# Minimum milliseconds between consecutive peak/valley confirmations (FPS-independent half-cycle spacing).
+min_peak_distance_ms = 250.0
 # Rolling window p95−p5 spread (deg) required before reps count. Higher = only count when recent ROM is large; lower = gate opens sooner, small twitches may pass if other checks pass.
 min_range_gate = 15
 # Frames in the rolling range window. Higher = stabler spread estimate, slower to adapt; lower = faster adaptation, jumpier gate.
@@ -27,8 +27,6 @@ calibration_reps = 2
 calibration_certainty = 0.2
 # If certainty still low, keep calibrating up to this many extra reps beyond calibration_reps before forcing lock. Higher = more patience; lower = force lock sooner.
 calibration_force_extra_reps = 0
-# Min milliseconds between rep increments. Higher = hard cap on rep speed; lower = allow rapid reps, risk of burst double-counts.
-min_interval_ms = 300
 
 [angle_selection]
 # Minimum seconds of observation before angle lock is allowed. Slightly reduced for faster start at ~12 FPS.
@@ -91,7 +89,7 @@ range_collapse_ratio = 0.50
 [rep.vertical_px]
 hysteresis = 4.0
 min_range_gate = 5.0
-min_peak_distance = 3
+min_peak_distance_ms = 200.0
 range_min_samples = 8
 # Live tuning (Issue 1 — counting at distance):
 # scale_relative_range_gate = true

@@ -7,7 +7,6 @@ from flexible_rep_counter.core.math_engine import (
     calculate_angle,
     calculate_from_type,
     create_peak_detector,
-    replay_angle_series_on_peak_detector,
 )
 from flexible_rep_counter.core.pose_filters import PoseFilterPipeline
 
@@ -31,7 +30,6 @@ __all__ = [
     "calculate_from_type",
     "create_peak_detector",
     "get_default_tuning_params",
-    "replay_angle_series_on_peak_detector",
 ]
 
 

@@ -269,18 +269,22 @@ def update_joint_motion_state(
     state: JointMotionState,
     val: Optional[float],
     conf: Optional[float],
-    timestamp_ms: int,
+    timestamp_ms: float | int,
     min_confidence: float = FRAME_MIN_CONFIDENCE,
     scale_px: Optional[float] = None,
     frame_id: Optional[str] = None,
 ) -> dict[str, Any]:
+    ts_ms = float(timestamp_ms)
+    ts_int = int(ts_ms)
     confidence = float(conf) if isinstance(conf, (int, float)) else 0.0
-    state.confidence_history.append((timestamp_ms, confidence))
+    state.confidence_history.append((ts_int, confidence))
     if val is None or conf is None or conf < float(min_confidence):
         state.history.append(None)
         return {
             "advanced": False,
-            "detectorOutput": state.detector.update(None, frame_id=frame_id),
+            "detectorOutput": state.detector.update(
+                None, timestamp_ms=ts_ms, frame_id=frame_id
+            ),
             "gatedCycle": False,
         }
 
@@ -290,16 +294,18 @@ def update_joint_motion_state(
         value = _apply_absolute_y_baseline(
             state,
             raw_value=raw_value,
-            timestamp_ms=timestamp_ms,
+            timestamp_ms=ts_int,
         )
     state.history.append(value)
     state.last_scale_px = float(scale_px) if isinstance(scale_px, (int, float)) else None
     if state.scale_at_lock_px is None and state.last_scale_px is not None:
         state.scale_at_lock_px = float(state.last_scale_px)
-    state.last_observed_timestamp_ms = timestamp_ms
+    state.last_observed_timestamp_ms = ts_int
 
     prev_raw = int(state.detector.get_rep_count() or 0)
-    detector_output = state.detector.update(value, frame_id=frame_id)
+    detector_output = state.detector.update(
+        value, timestamp_ms=ts_ms, frame_id=frame_id
+    )
     new_raw = int(state.detector.get_rep_count() or 0)
     advanced = new_raw > prev_raw
     gated_cycle = False
@@ -318,19 +324,19 @@ def update_joint_motion_state(
     reversal_observed = isinstance(score_peak, (int, float)) or isinstance(score_valley, (int, float))
     if advanced or reversal_observed:
         if advanced and state.last_rep_timestamp_ms is not None:
-            state.recent_intervals_ms.append(max(1, timestamp_ms - state.last_rep_timestamp_ms))
+            state.recent_intervals_ms.append(max(1, ts_int - state.last_rep_timestamp_ms))
         if advanced:
-            state.last_rep_timestamp_ms = timestamp_ms
+            state.last_rep_timestamp_ms = ts_int
         rom = _latest_cycle_rom_deg(state, detector_output)
         recent_range = _recent_range(state)
         if cycle_is_evidence(state, rom, recent_range):
             if not advanced and state.last_rep_timestamp_ms is not None:
-                state.recent_intervals_ms.append(max(1, timestamp_ms - state.last_rep_timestamp_ms))
+                state.recent_intervals_ms.append(max(1, ts_int - state.last_rep_timestamp_ms))
             state.recent_roms.append(float(rom))
-            state.cycle_log.append((timestamp_ms, float(rom)))
+            state.cycle_log.append((ts_int, float(rom)))
             gated_cycle = True
             if not advanced:
-                state.last_rep_timestamp_ms = timestamp_ms
+                state.last_rep_timestamp_ms = ts_int
 
     state.last_raw_rep_count = new_raw
     return {"advanced": advanced, "detectorOutput": detector_output, "gatedCycle": gated_cycle}

@@ -39,7 +39,14 @@ class _FakeDetector:
         self.rep_count = int(self._rep_counts[0] if self._rep_counts else 0)
         self._rolling_range = rolling_range
 
-    def update(self, value: float | None) -> dict[str, Any]:
+    def update(
+        self,
+        value: float | None,
+        *,
+        timestamp_ms: float = 0.0,
+        frame_id: str | None = None,
+    ) -> dict[str, Any]:
+        _ = (timestamp_ms, frame_id)
         i = min(self._idx, len(self._rep_counts) - 1)
         self.rep_count = int(self._rep_counts[i] if self._rep_counts else 0)
         self._idx += 1
@@ -217,7 +224,7 @@ def test_vertical_px_detector_counts_small_vertical_motion() -> None:
         offset = 8.0 * math.sin(i * 2 * math.pi / 8)
         val = calculate_from_type(cfg["type"], cfg, make_lm(100.0 - offset))
         assert val is not None
-        det.update(val)
+        det.update(val, timestamp_ms=i * 100.0)
     assert det.get_rep_count() >= 8
 
 
@@ -427,7 +434,7 @@ def test_apply_locked_tracking_credits_fallback_epoch_reps() -> None:
             COMMON_ANGLES["SHOULDER_Y"],
             _make_landmarks(shoulder_y=100.0 - 8.0 * math.sin(i / 2.0)),
         )
-        selection_det.update(val)
+        selection_det.update(val, timestamp_ms=i * 100.0)
     _apply_locked_tracking(
         run_state,
         "SHOULDER_Y",
@@ -458,7 +465,7 @@ def test_activate_joint_switch_fallback_credits_epoch_reps() -> None:
             COMMON_ANGLES["SHOULDER_Y"],
             _make_landmarks(shoulder_y=100.0 - 8.0 * math.sin(i / 2.0)),
         )
-        det.update(val)
+        det.update(val, timestamp_ms=i * 100.0)
     sdba: dict[str, Any] = {"SHOULDER_Y": det}
     _activate_joint_switch(
         run_state,
@@ -556,7 +563,7 @@ def test_snapshot_fallback_epoch_raw_captures_selection_detectors() -> None:
             COMMON_ANGLES["SHOULDER_Y"],
             _make_landmarks(shoulder_y=100.0 - 8.0 * math.sin(i / 2.0)),
         )
-        det.update(val)
+        det.update(val, timestamp_ms=i * 100.0)
     run_state = {"selection_detectors_by_angle": {"SHOULDER_Y": det}}
     _snapshot_fallback_epoch_raw(run_state)
     assert _fallback_epoch_raw_for_joint(run_state, "SHOULDER_Y") == det.get_rep_count()
@@ -649,14 +656,14 @@ def test_peak_detector_reset_calibration_preserves_reps() -> None:
     detector = PeakDetector(
         smoothing_factor=0.3,
         hysteresis=2.0,
-        min_peak_distance=1,
+        min_peak_distance_ms=0.0,
         min_range_gate_degrees=0.0,
         calibration_reps=1,
         calibration_certainty=0.0,
         calibration_force_extra_reps=0,
     )
     for i in range(80):
-        detector.update(100.0 + 20.0 * math.sin(i / 2.0))
+        detector.update(100.0 + 20.0 * math.sin(i / 2.0), timestamp_ms=i * 100.0)
     before = detector.get_rep_count()
     assert before > 0
     detector.reset_calibration_preserve_reps()

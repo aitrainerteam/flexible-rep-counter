@@ -43,7 +43,14 @@ class _ScriptedDetector:
         self.valleys = list(valleys or [30.0, 32.0, 31.0])
         self._rolling_range_deg = rolling_range_deg
 
-    def update(self, value: float | None) -> dict[str, Any]:
+    def update(
+        self,
+        value: float | None,
+        *,
+        timestamp_ms: float = 0.0,
+        frame_id: str | None = None,
+    ) -> dict[str, Any]:
+        _ = (timestamp_ms, frame_id)
         i = min(self._idx, len(self._rep_counts) - 1)
         self.rep_count = int(self._rep_counts[i] if self._rep_counts else 0)
         self._idx += 1
@@ -73,7 +80,14 @@ class _ReversalOnlyDetector:
         self.peaks: list[float] = []
         self.valleys: list[float] = []
 
-    def update(self, value: float | None) -> dict[str, Any]:
+    def update(
+        self,
+        value: float | None,
+        *,
+        timestamp_ms: float = 0.0,
+        frame_id: str | None = None,
+    ) -> dict[str, Any]:
+        _ = (timestamp_ms, frame_id)
         i = min(self._idx, len(self._outputs) - 1)
         self._idx += 1
         output = {

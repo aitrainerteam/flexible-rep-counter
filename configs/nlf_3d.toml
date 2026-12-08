@@ -5,7 +5,7 @@
 peak_margin_pct = 0.50
 valley_margin_pct = 0.50
 hysteresis = 16
-min_peak_distance = 4
+min_peak_distance_ms = 250.0
 min_range_gate = 15
 range_window_frames = 90
 range_min_samples = 12
@@ -13,7 +13,6 @@ angle_delta_deadband = 0
 calibration_reps = 2
 calibration_certainty = 0.2
 calibration_force_extra_reps = 0
-min_interval_ms = 300
 smoothing_factor = 0.70
 
 [angle_selection]

@@ -16,7 +16,6 @@ from flexible_rep_counter.session import (
     _activate_joint_switch,
     _apply_monotonic_shown_floor,
     _clear_pending_switch,
-    _effective_min_peak_distance,
     _ledger_cumulative_reps,
     _mark_joint_activation_guard,
     _retroactive_credit_eligible,
@@ -134,13 +133,6 @@ def test_handoff_never_decreases_when_display_includes_retroactive_credit() -> N
     display = candidate.rep_count + int(rs["rep_count_offset"])
     assert display >= cumulative_shown
     assert display == 13
-
-
-def test_effective_min_peak_distance_scales_with_effective_fps() -> None:
-    rs = {"low_fps_effective_fps": 6.0}
-    assert _effective_min_peak_distance(4, rs) == 8
-    rs_fast = {"low_fps_effective_fps": 24.0}
-    assert _effective_min_peak_distance(4, rs_fast) == 2
 
 
 def test_monotonic_shown_floor_prevents_display_snap_back() -> None:

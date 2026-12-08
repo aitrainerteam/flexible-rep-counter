@@ -105,7 +105,7 @@ Optional flags: `--no-health-check`, `--benchmark-log FILE`, `--resize-width W`,
 
 1. **Angle selection**: Buffer frames (cap `angle_selection.max_buffer_frames`) until `angle_selection.min_sec` and `angle_selection.min_frames`. Per-frame, lightweight peak detectors on all candidate angles feed **rep dominance** stats; variance/ROM gates pick a stable joint. Lock when dominance + variance agree for `angle_selection.dominance_streak_frames`, or after `angle_selection.variance_fallback_sec` via pure variance selection if needed. Retries use `angle_selection.retry_interval_sec`.
 2. **Calibration**: First reps establish peak/valley baselines; the buffer is **replayed** through the same detectors so displayed reps include motion from the selection window. Locking uses `rep.calibration_certainty` and optionally `rep.calibration_force_extra_reps`.
-3. **Tracking**: Counts with margins, range gate, and `rep.min_interval_ms`. Quit with `q` or Escape in the video window.
+3. **Tracking**: Counts with margins, range gate, and `rep.min_peak_distance_ms`. Quit with `q` or Escape in the video window.
 
 ## Dynamic recalibration internals
 
@@ -138,7 +138,7 @@ This section is the shortest "how it works" map for first-joint selection, confi
 - After calibration, rep acceptance is stricter:
   - Peak/valley must pass margin gates (`peak_margin_pct`, `valley_margin_pct`) relative to calibrated ROM.
   - Rolling range gate must be open: p95-p5 spread over `range_window_frames` is at least `min_range_gate`.
-  - Fast duplicate reps are blocked by `min_interval_ms`.
+  - Consecutive peak/valley confirmations closer than `min_peak_distance_ms` are blocked.
 
 ### 3) Runtime candidate recalibration and switch
 
@@ -187,7 +187,7 @@ The desktop client (`main.py`, `visualizer/`) reads [`app/client.toml`](app/clie
 
 | Section | Role |
 |---------|------|
-| `[rep]` | Peak detector tuning: hysteresis, margins, calibration, `min_interval_ms`, etc. |
+| `[rep]` | Peak detector tuning: hysteresis, margins, calibration, `min_peak_distance_ms`, etc. |
 | `[rep.vertical_px]` | Peak-detector overrides for vertical displacement signals (px), not per joint |
 | `[angle_selection]` | Selection window, dominance, `variance_fallback_sec`, global variance/range thresholds (`angle_deg`) |
 | `[angle_selection.vertical_px]` | Selection gates for vertical displacement candidates (`min_variance`, `min_range`, `second_best_ratio`) |

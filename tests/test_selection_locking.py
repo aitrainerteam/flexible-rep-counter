@@ -16,7 +16,7 @@ def test_apply_locked_tracking_drops_selection_rep_debt() -> None:
     tuning = {
         "smoothingFactor": 0.7,
         "hysteresis": 16.0,
-        "minPeakDistance": 4,
+        "minPeakDistanceMs": 250.0,
         "peakMarginPct": 0.5,
         "valleyMarginPct": 0.5,
         "minRangeGate": 15.0,
@@ -26,7 +26,6 @@ def test_apply_locked_tracking_drops_selection_rep_debt() -> None:
         "calibrationReps": 2,
         "calibrationCertainty": 0.2,
         "calibrationForceExtraReps": 0,
-        "minRepIntervalMs": 500.0,
     }
     selection_detector = _peak_detector_from_tuning(tuning)
     selection_detector.rep_count = 28
@@ -41,6 +40,7 @@ def test_apply_locked_tracking_drops_selection_rep_debt() -> None:
         tuning,
         selection_detector=selection_detector,
         initial_angle_value=92.0,
+        timestamp_ms=1000.0,
     )
 
     locked = run_state["peak_detector"]

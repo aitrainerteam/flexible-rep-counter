@@ -65,7 +65,17 @@ def test_2d_session_loads_configured_file():
 
     assert settings._resolve_rep_counter_toml() == (REPO_ROOT / "configs" / "yolo_2d.toml").resolve()
     assert settings.ANGLE_SELECTION_MIN_FRAMES == 24
+    assert settings.DEFAULT_MIN_PEAK_DISTANCE_MS == 250.0
+    assert settings.get_rep_modality_tuning_overrides(signal_unit="px")["minPeakDistanceMs"] == 200.0
     RepCounterSession(auto_started=True)
+
+
+def test_3d_config_loads_min_peak_distance_ms():
+    from flexible_rep_counter.core.settings_3d import load_3d_config
+
+    cfg = load_3d_config(REPO_ROOT / "configs" / "nlf_3d.toml")
+    assert cfg.min_peak_distance_ms == 250.0
+    assert cfg.peak_detector_kwargs()["min_peak_distance_ms"] == 250.0
 
 
 def test_client_config_has_no_engine_sections():

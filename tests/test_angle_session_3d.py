@@ -120,7 +120,7 @@ def test_load_3d_config_strict_errors(tmp_path: Path):
 
 def test_synthetic_zero_at_lock_then_cumulative_credit(fast_cfg):
     """Lock stays at 0; first post-lock completed cycle reveals full raw count."""
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_frame: int | None = None
     raw_at_lock: int | None = None
     last = None
@@ -159,7 +159,7 @@ def test_synthetic_zero_at_lock_then_cumulative_credit(fast_cfg):
 
 def test_credit_reveal_jumps_from_prelock_to_next(fast_cfg):
     """Selection cycles stay hidden; next completed cycle reveals cumulative total."""
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     last = None
     for i in range(250):
@@ -192,7 +192,7 @@ def test_credit_reveal_jumps_from_prelock_to_next(fast_cfg):
 
 
 def test_dominance_lock_credits_selection_reps(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     last = None
     for i in range(120):
@@ -222,7 +222,7 @@ def test_dominance_lock_credits_selection_reps(fast_cfg):
 
 
 def test_variance_timeout_lock_credits_selection_reps(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     last = None
     for i in range(120):
@@ -252,7 +252,7 @@ def test_variance_timeout_lock_credits_selection_reps(fast_cfg):
 
 def test_zero_prelock_reps_still_starts_at_zero(fast_cfg):
     """If lock happens with raw=0, display stays 0 until first completed cycle (shows 1)."""
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     last = None
     for i in range(80):
@@ -280,7 +280,7 @@ def test_zero_prelock_reps_still_starts_at_zero(fast_cfg):
 
 
 def test_carried_calibration_metadata_at_lock(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     last = None
     for i in range(200):
         last = session.process_frame(
@@ -300,7 +300,7 @@ def test_carried_calibration_metadata_at_lock(fast_cfg):
 
 
 def test_unknown_hold_while_credit_pending(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     last = None
     for i in range(200):
@@ -332,7 +332,7 @@ def test_unknown_hold_while_credit_pending(fast_cfg):
 
 
 def test_dominance_lock(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     last = None
     for i in range(80):
         samples = {k: _obs(90.0) for k in PRODUCT_ANGLE_KEYS}
@@ -345,7 +345,7 @@ def test_dominance_lock(fast_cfg):
 
 
 def test_variance_timeout_lock(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     last = None
     for i in range(80):
         samples = {k: _obs(90.0 + 0.2 * math.sin(i / 7.0)) for k in PRODUCT_ANGLE_KEYS}
@@ -358,7 +358,7 @@ def test_variance_timeout_lock(fast_cfg):
 
 
 def test_none_state_holding(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     last = None
     for i in range(70):
         last = session.process_frame(_frame("left_elbow", _sine(i)), timestamp_ms=i * (1000 / 30))
@@ -381,7 +381,7 @@ def test_none_state_holding(fast_cfg):
 
 
 def test_predicted_evidence_does_not_lock_until_observed(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     last = None
     for i in range(60):
         samples = {k: _pred(90.0) for k in PRODUCT_ANGLE_KEYS}
@@ -512,15 +512,15 @@ def _drive_elbows(
 
 def test_mirrored_limb_stop_adds_full_raw_then_increments(fast_cfg):
     """Left locks and counts, then stops. Right's already-counted reps are added once."""
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     last = None
     for i in range(500):
         last = _drive_elbows(
             session,
             i,
-            left=_sine(i, amp=60.0, period=10),
-            right=_sine(i + 2, amp=48.0, period=28),
+            left=_sine(i, amp=60.0, period=24),
+            right=_sine(i + 2, amp=48.0, period=40),
         )
         if last.tracked_joint_changed:
             lock_i = i
@@ -536,8 +536,8 @@ def test_mirrored_limb_stop_adds_full_raw_then_increments(fast_cfg):
         last = _drive_elbows(
             session,
             i,
-            left=_sine(i, amp=60.0, period=10),
-            right=_sine(i + 2, amp=48.0, period=28),
+            left=_sine(i, amp=60.0, period=24),
+            right=_sine(i + 2, amp=48.0, period=40),
         )
         assert last.tracked_joint == "left_elbow"
         assert last.reps >= shown
@@ -556,7 +556,7 @@ def test_mirrored_limb_stop_adds_full_raw_then_increments(fast_cfg):
             session,
             i,
             left=100.0,
-            right=_sine(i, amp=55.0, period=12),
+            right=_sine(i, amp=55.0, period=24),
         )
         assert last.reps >= prev_shown
         if last.tracked_joint == "right_elbow":
@@ -579,7 +579,7 @@ def test_mirrored_limb_stop_adds_full_raw_then_increments(fast_cfg):
             session,
             i,
             left=100.0,
-            right=_sine(i, amp=55.0, period=12),
+            right=_sine(i, amp=55.0, period=24),
         )
         assert last.tracked_joint == "right_elbow"
         assert last.reps >= base
@@ -593,14 +593,14 @@ def test_mirrored_limb_stop_adds_full_raw_then_increments(fast_cfg):
 
 def test_return_to_first_limb_adds_only_new_reps(fast_cfg):
     """Switching back must not add reps that were already on the display."""
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     for i in range(500):
         last = _drive_elbows(
             session,
             i,
-            left=_sine(i, amp=60.0, period=10),
-            right=_sine(i + 2, amp=48.0, period=28),
+            left=_sine(i, amp=60.0, period=24),
+            right=_sine(i + 2, amp=48.0, period=40),
         )
         if last.tracked_joint_changed:
             lock_i = i
@@ -614,8 +614,8 @@ def test_return_to_first_limb_adds_only_new_reps(fast_cfg):
         last = _drive_elbows(
             session,
             i,
-            left=_sine(i, amp=60.0, period=10),
-            right=_sine(i + 2, amp=48.0, period=28),
+            left=_sine(i, amp=60.0, period=24),
+            right=_sine(i + 2, amp=48.0, period=40),
         )
         shown = last.reps
         primed_i = i
@@ -626,7 +626,7 @@ def test_return_to_first_limb_adds_only_new_reps(fast_cfg):
     first_switch = None
     prev_shown = shown
     for i in range(primed_i + 1, primed_i + 500):
-        last = _drive_elbows(session, i, left=100.0, right=_sine(i, amp=55.0, period=12))
+        last = _drive_elbows(session, i, left=100.0, right=_sine(i, amp=55.0, period=24))
         if last.tracked_joint == "right_elbow":
             first_switch = i
             break
@@ -635,7 +635,7 @@ def test_return_to_first_limb_adds_only_new_reps(fast_cfg):
 
     grew_i = None
     for i in range(first_switch + 1, first_switch + 160):
-        last = _drive_elbows(session, i, left=100.0, right=_sine(i, amp=55.0, period=12))
+        last = _drive_elbows(session, i, left=100.0, right=_sine(i, amp=55.0, period=24))
         if last.reps > prev_shown:
             grew_i = i
             break
@@ -646,7 +646,7 @@ def test_return_to_first_limb_adds_only_new_reps(fast_cfg):
     returned = None
     prev_shown = display_on_right
     for i in range(grew_i + 1, grew_i + 500):
-        last = _drive_elbows(session, i, left=_sine(i, amp=60.0, period=10), right=100.0)
+        last = _drive_elbows(session, i, left=_sine(i, amp=60.0, period=24), right=100.0)
         assert last.reps >= prev_shown
         if last.tracked_joint == "left_elbow":
             returned = i
@@ -663,10 +663,10 @@ def test_return_to_first_limb_adds_only_new_reps(fast_cfg):
 
 def test_still_moving_incumbent_does_not_add_mirror_count(fast_cfg):
     """A locked limb that keeps cycling must not take the mirror's raw count."""
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     for i in range(300):
-        last = session.process_frame(_frame("left_elbow", _sine(i, amp=60.0, period=10)), timestamp_ms=i * (1000 / 30))
+        last = session.process_frame(_frame("left_elbow", _sine(i, amp=60.0, period=24)), timestamp_ms=i * (1000 / 30))
         if last.tracked_joint_changed:
             lock_i = i
             assert last.tracked_joint == "left_elbow"
@@ -675,7 +675,7 @@ def test_still_moving_incumbent_does_not_add_mirror_count(fast_cfg):
 
     revealed_i = None
     for i in range(lock_i + 1, lock_i + 160):
-        last = session.process_frame(_frame("left_elbow", _sine(i, amp=60.0, period=10)), timestamp_ms=i * (1000 / 30))
+        last = session.process_frame(_frame("left_elbow", _sine(i, amp=60.0, period=24)), timestamp_ms=i * (1000 / 30))
         if last.reps > 0:
             revealed_i = i
             break
@@ -687,8 +687,8 @@ def test_still_moving_incumbent_does_not_add_mirror_count(fast_cfg):
         last = _drive_elbows(
             session,
             i,
-            left=_sine(i, amp=60.0, period=10),
-            right=_sine(i, amp=55.0, period=12),
+            left=_sine(i, amp=60.0, period=24),
+            right=_sine(i, amp=55.0, period=28),
         )
         assert last.tracked_joint == "left_elbow"
         assert last.tracked_joint_changed is False
@@ -711,7 +711,7 @@ def test_still_moving_incumbent_does_not_add_mirror_count(fast_cfg):
 
 def test_bilateral_knees_do_not_switch_when_both_keep_cycling(fast_cfg):
     """Frontal squat: both knees flex together. A flat 300 ms slice must not hand off."""
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     for i in range(300):
         last = session.process_frame(
@@ -749,7 +749,7 @@ def test_bilateral_knees_do_not_switch_when_both_keep_cycling(fast_cfg):
 
 
 def test_unknown_mirror_does_not_invent_reps(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     for i in range(200):
         last = session.process_frame(_frame("left_elbow", _sine(i)), timestamp_ms=i * (1000 / 30))
@@ -771,11 +771,11 @@ def test_unknown_mirror_does_not_invent_reps(fast_cfg):
 
 
 def test_missing_frame_does_not_expire_mirror_window(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     lock_i = None
     for i in range(250):
         last = session.process_frame(
-            _frame("left_elbow", _sine(i, amp=60.0, period=10)),
+            _frame("left_elbow", _sine(i, amp=60.0, period=24)),
             timestamp_ms=i * (1000 / 30),
         )
         if last.tracked_joint_changed:
@@ -785,7 +785,7 @@ def test_missing_frame_does_not_expire_mirror_window(fast_cfg):
     revealed_i = None
     for i in range(lock_i + 1, lock_i + 160):
         last = session.process_frame(
-            _frame("left_elbow", _sine(i, amp=60.0, period=10)),
+            _frame("left_elbow", _sine(i, amp=60.0, period=24)),
             timestamp_ms=i * (1000 / 30),
         )
         if last.reps > 0:
@@ -800,8 +800,8 @@ def test_missing_frame_does_not_expire_mirror_window(fast_cfg):
         last = _drive_elbows(
             session,
             i,
-            left=_sine(i, amp=60.0, period=10),
-            right=_sine(i, amp=55.0, period=12),
+            left=_sine(i, amp=60.0, period=24),
+            right=_sine(i, amp=55.0, period=28),
         )
         if session._pending is not None:
             opened_at = ts
@@ -815,8 +815,8 @@ def test_missing_frame_does_not_expire_mirror_window(fast_cfg):
     assert session._pending is not None
     assert session._pending.started_ms == pytest.approx(started + 5000.0)
     samples = _quiet()
-    samples["left_elbow"] = _obs(_sine(0, amp=60.0, period=10))
-    samples["right_elbow"] = _obs(_sine(1, amp=55.0, period=12))
+    samples["left_elbow"] = _obs(_sine(0, amp=60.0, period=24))
+    samples["right_elbow"] = _obs(_sine(1, amp=55.0, period=28))
     resume = session.process_frame(samples, timestamp_ms=opened_at + 5000.0 + (1000 / 30))
     assert resume.tracked_joint == "left_elbow"
     assert resume.tracked_joint_changed is False
@@ -824,7 +824,7 @@ def test_missing_frame_does_not_expire_mirror_window(fast_cfg):
 
 
 def test_tracked_joint_immutable_for_other_families(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     last = None
     for i in range(70):
         last = session.process_frame(_frame("left_elbow", _sine(i)), timestamp_ms=i * (1000 / 30))
@@ -832,7 +832,7 @@ def test_tracked_joint_immutable_for_other_families(fast_cfg):
     for i in range(70, 120):
         samples = {k: _obs(90.0) for k in PRODUCT_ANGLE_KEYS}
         samples["left_elbow"] = _obs(_sine(i, amp=20.0))
-        samples["right_hip"] = _obs(_sine(i, amp=70.0, period=16))
+        samples["right_hip"] = _obs(_sine(i, amp=70.0, period=24))
         last = session.process_frame(samples, timestamp_ms=i * (1000 / 30))
         assert last.tracked_joint == "left_elbow"
         assert last.tracked_joint_changed is False
@@ -841,15 +841,26 @@ def test_tracked_joint_immutable_for_other_families(fast_cfg):
 def test_samples_must_be_exactly_eight_product_keys(fast_cfg):
     session = AngleRepCounterSession(fast_cfg)
     with pytest.raises(ValueError, match="exactly the 8"):
-        session.process_frame({"left_elbow": _obs(90.0)})
+        session.process_frame({"left_elbow": _obs(90.0)}, timestamp_ms=0.0)
+
+
+def test_process_frame_requires_valid_monotonic_timestamp(fast_cfg):
+    session = AngleRepCounterSession(fast_cfg)
+    with pytest.raises(TypeError):
+        session.process_frame(_all_unknown())  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="timestamp_ms"):
+        session.process_frame(_all_unknown(), timestamp_ms=float("nan"))
+    session.process_frame(_all_unknown(), timestamp_ms=100.0)
+    with pytest.raises(ValueError, match="non-decreasing"):
+        session.process_frame(_all_unknown(), timestamp_ms=99.0)
 
 
 def test_process_frame_propagates_frame_id_to_detectors(fast_cfg):
-    session = AngleRepCounterSession(fast_cfg, fps_hint=30.0)
+    session = AngleRepCounterSession(fast_cfg)
     last = None
     for i in range(120):
         last = session.process_frame(
-            _frame("left_elbow", _sine(i, period=16)),
+            _frame("left_elbow", _sine(i, period=20)),
             timestamp_ms=i * (1000 / 30),
             frame_id=f"{i + 1}:fid-{i}",
         )

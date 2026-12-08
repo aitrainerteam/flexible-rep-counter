@@ -78,7 +78,7 @@ def _toml_bool(*keys: str, default: bool) -> bool:
 
 
 DEFAULT_HYSTERESIS = _toml_float("rep", "hysteresis", default=5.0)
-DEFAULT_MIN_PEAK_DISTANCE = _toml_int("rep", "min_peak_distance", default=5)
+DEFAULT_MIN_PEAK_DISTANCE_MS = _toml_float("rep", "min_peak_distance_ms", default=250.0)
 # EMA on angle stream; not exposed in TOML (tune with hysteresis / margins).
 DEFAULT_SMOOTHING_FACTOR = 0.70
 DEFAULT_PEAK_MARGIN_PCT = _toml_float("rep", "peak_margin_pct", default=0.50)
@@ -90,7 +90,6 @@ DEFAULT_ANGLE_DELTA_DEADBAND = _toml_float("rep", "angle_delta_deadband", defaul
 DEFAULT_CALIBRATION_REPS = _toml_int("rep", "calibration_reps", default=3)
 DEFAULT_CALIBRATION_CERTAINTY = _toml_float("rep", "calibration_certainty", default=0.5)
 DEFAULT_CALIBRATION_FORCE_EXTRA_REPS = _toml_int("rep", "calibration_force_extra_reps", default=2)
-DEFAULT_MIN_REP_INTERVAL_MS = _toml_float("rep", "min_interval_ms", default=300.0)
 
 ANGLE_SELECTION_MIN_SEC = _toml_float("angle_selection", "min_sec", default=7.0)
 ANGLE_SELECTION_MIN_FRAMES = _toml_int("angle_selection", "min_frames", default=70)
@@ -258,17 +257,16 @@ def get_rep_modality_tuning_overrides(*, signal_unit: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     mapping = {
         "hysteresis": "hysteresis",
-        "min_peak_distance": "minPeakDistance",
+        "min_peak_distance_ms": "minPeakDistanceMs",
         "min_range_gate": "minRangeGate",
         "range_window_frames": "rangeWindowFrames",
         "range_min_samples": "rangeMinSamples",
-        "min_interval_ms": "minRepIntervalMs",
         "calibration_reps": "calibrationReps",
     }
     for toml_key, tp_key in mapping.items():
         val = _f(toml_key)
         if val is not None:
-            if tp_key in ("minPeakDistance", "rangeWindowFrames", "rangeMinSamples", "calibrationReps"):
+            if tp_key in ("rangeWindowFrames", "rangeMinSamples", "calibrationReps"):
                 out[tp_key] = int(val)
             else:
                 out[tp_key] = val
@@ -325,7 +323,7 @@ def get_angle_selection_modality_thresholds(*, signal_unit: str) -> dict[str, fl
 def get_default_tuning_params() -> dict:
     return {
         "hysteresis": DEFAULT_HYSTERESIS,
-        "minPeakDistance": DEFAULT_MIN_PEAK_DISTANCE,
+        "minPeakDistanceMs": DEFAULT_MIN_PEAK_DISTANCE_MS,
         "smoothingFactor": DEFAULT_SMOOTHING_FACTOR,
         "peakMarginPct": DEFAULT_PEAK_MARGIN_PCT,
         "valleyMarginPct": DEFAULT_VALLEY_MARGIN_PCT,
@@ -336,5 +334,4 @@ def get_default_tuning_params() -> dict:
         "calibrationReps": DEFAULT_CALIBRATION_REPS,
         "calibrationCertainty": DEFAULT_CALIBRATION_CERTAINTY,
         "calibrationForceExtraReps": DEFAULT_CALIBRATION_FORCE_EXTRA_REPS,
-        "minRepIntervalMs": DEFAULT_MIN_REP_INTERVAL_MS,
     }

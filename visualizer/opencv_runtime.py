@@ -1265,7 +1265,7 @@ def run_webcam_loop(
             logger.debug("frame sent, got landmarks=%s", raw_landmarks is not None)
 
             rs_sess = run_state["rep_session"]
-            timestamp_ms = time.time() * 1000.0
+            timestamp_ms = time.monotonic() * 1000.0
             if raw_landmarks is None:
                 step = rs_sess.step_landmarks(None, timestamp_ms=timestamp_ms)
                 local_perf = _extract_local_perf(step)
