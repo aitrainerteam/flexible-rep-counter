@@ -3,7 +3,12 @@
 __version__ = "3.1.0"
 
 from flexible_rep_counter.angle_session import AngleRepCounterSession
-from flexible_rep_counter.core.math_engine import calculate_angle_3d
+from flexible_rep_counter.anchor_counter import AnchorCycleCounter
+from flexible_rep_counter.core.math_engine import (
+    calculate_angle_3d,
+    calculate_signed_torso_pitch_3d,
+    calculate_vertical_pitch_3d,
+)
 from flexible_rep_counter.core.settings_3d import Angle3dConfig, load_3d_config
 from flexible_rep_counter.landmark_utils import (
     keypoints_numpy_to_landmarks,
@@ -15,10 +20,13 @@ from flexible_rep_counter.types import AngleSample, AngleStepResult, StepResult
 __all__ = [
     "__version__",
     "AngleRepCounterSession",
+    "AnchorCycleCounter",
     "AngleSample",
     "AngleStepResult",
     "Angle3dConfig",
     "calculate_angle_3d",
+    "calculate_signed_torso_pitch_3d",
+    "calculate_vertical_pitch_3d",
     "load_3d_config",
     "RepCounterSession",
     "RepInstrumentationSettings",

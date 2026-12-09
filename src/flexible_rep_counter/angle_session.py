@@ -4,8 +4,9 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Literal, Mapping, Optional
+from typing import Any, Literal, Mapping, Optional
 
+from flexible_rep_counter.anchor_counter import AnchorCycleCounter, posture_gates_ok, validate_posture_gates
 from flexible_rep_counter.core.math_engine import PeakDetector, _validate_timestamp_ms
 from flexible_rep_counter.core.scalar_angle_selector import (
     PRODUCT_ANGLE_KEYS,
@@ -187,6 +188,8 @@ class AngleRepCounterSession:
         *,
         pinned_min_rom_deg: Mapping[str, float] | None = None,
         combine: CombineMode | None = None,
+        anchor_rule: Mapping[str, Any] | None = None,
+        posture_gates: list[Mapping[str, Any]] | None = None,
     ) -> None:
         self.cfg = config if config is not None else load_3d_config()
         self._pinned_min_rom_deg: dict[str, float] | None = None
@@ -210,6 +213,15 @@ class AngleRepCounterSession:
             self._combine = combine
         elif combine is not None:
             raise ValueError("combine requires pinned_min_rom_deg")
+        if anchor_rule is not None and pinned_min_rom_deg is not None:
+            raise ValueError("anchor_rule cannot be combined with pinned_min_rom_deg")
+        validate_posture_gates(posture_gates)
+        if posture_gates and anchor_rule is not None:
+            raise ValueError("posture_gates belong on swing rules, not anchor rules")
+        if posture_gates and pinned_min_rom_deg is None:
+            raise ValueError("posture_gates require pinned_min_rom_deg")
+        self._anchor_rule = anchor_rule
+        self._posture_gates = list(posture_gates) if posture_gates else None
         self._active_keys: tuple[str, ...] = (
             tuple(self._pinned_min_rom_deg.keys())
             if self._pinned_min_rom_deg is not None
@@ -220,6 +232,14 @@ class AngleRepCounterSession:
     @property
     def is_pinned(self) -> bool:
         return self._pinned_min_rom_deg is not None
+
+    @property
+    def is_anchor(self) -> bool:
+        return self._anchor_rule is not None
+
+    @property
+    def has_posture_gates(self) -> bool:
+        return bool(self._posture_gates)
 
     @property
     def pinned_angle_keys(self) -> tuple[str, ...] | None:
@@ -277,6 +297,8 @@ class AngleRepCounterSession:
         self._select_started_ms: Optional[float] = None
         self._select_frames: int = 0
         self._dominance_streak: int = 0
+        self._anchor = AnchorCycleCounter(self._anchor_rule) if self._anchor_rule is not None else None
+        self._gate_ema: dict[str, float | None] = {}
         self._last_timestamp_ms: Optional[float] = None
         self._frame_index: int = 0
         self._last_result = self._result(
@@ -593,6 +615,7 @@ class AngleRepCounterSession:
         ts: float,
         *,
         frame_id: Optional[str],
+        joints3d: Mapping[str, Any] | None = None,
     ) -> AngleStepResult:
         assert self._pinned_min_rom_deg is not None and self._combine is not None
         entered = self.phase == "idle"
@@ -610,10 +633,18 @@ class AngleRepCounterSession:
             self._evidence[key].append(sample.evidence)
         self._trim()
 
+        before = {key: int(self._select_detectors[key].rep_count) for key in self._active_keys}
         for key, sample in parsed.items():
             self._select_detectors[key].update(
                 sample.value, timestamp_ms=ts, frame_id=frame_id
             )
+        if self._posture_gates:
+            if joints3d is None:
+                raise ValueError("posture_gates require joints3d")
+            if not posture_gates_ok(self._posture_gates, joints3d, self._gate_ema, 0.7):
+                for key in self._active_keys:
+                    self._select_detectors[key].rep_count = before[key]
+        for key in self._active_keys:
             self._note_cycles(key, self._select_detectors[key], ts)
 
         self._combine_pinned_reps(ts)
@@ -645,7 +676,38 @@ class AngleRepCounterSession:
         timestamp_ms: float,
         *,
         frame_id: Optional[str] = None,
+        joints3d: Mapping[str, Any] | None = None,
     ) -> AngleStepResult:
+        if self._anchor is not None:
+            if joints3d is None:
+                raise ValueError("anchor mode requires joints3d")
+            ts = _validate_timestamp_ms(timestamp_ms)
+            if self._last_timestamp_ms is not None and ts < self._last_timestamp_ms:
+                raise ValueError(
+                    f"timestamp_ms must be non-decreasing: got {ts} < {self._last_timestamp_ms}"
+                )
+            out = self._anchor.update(joints3d, ts)
+            self._combined_reps = int(out["rep_count"])
+            entered = self.phase == "idle"
+            self.phase = "tracking"
+            self.tracked_joint = self._anchor.start_anchor_id
+            result = self._result(
+                reps=self._combined_reps,
+                tracked_joint=self.tracked_joint,
+                angle_3d_value=None,
+                detector=None,
+                phase="tracking",
+                status_message=f"anchors reps={out['rep_count']} rejected={out['rejected_count']}",
+                tracked_joint_changed=entered,
+                calibration_started=entered,
+                calibration_locked=False,
+                leader_key=self.tracked_joint,
+            )
+            result.calibration_complete = True
+            self._last_result = result
+            self._last_timestamp_ms = ts
+            self._frame_index += 1
+            return result
         if self._pinned_min_rom_deg is not None:
             parsed = require_named_samples(samples, self._active_keys)
         else:
@@ -671,7 +733,7 @@ class AngleRepCounterSession:
             return held
 
         if self._pinned_min_rom_deg is not None:
-            return self._process_pinned_frame(parsed, ts, frame_id=frame_id)
+            return self._process_pinned_frame(parsed, ts, frame_id=frame_id, joints3d=joints3d)
 
         if self.phase == "idle":
             self.phase = "selecting"

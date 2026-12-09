@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -52,6 +52,82 @@ def calculate_angle_3d(a: dict | Sequence[float], b: dict | Sequence[float], c: 
     dot = bax * bcx + bay * bcy + baz * bcz
     cos_angle = max(-1.0, min(1.0, dot / (mag_ba * mag_bc)))
     return math.degrees(math.acos(cos_angle))
+
+
+_CAMERA_UP = (0.0, -1.0, 0.0)
+
+
+def _unit(v: tuple[float, float, float]) -> tuple[float, float, float] | None:
+    mag = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if mag == 0.0:
+        return None
+    return (v[0] / mag, v[1] / mag, v[2] / mag)
+
+
+def _point3(p: dict | Sequence[float] | None) -> tuple[float, float, float] | None:
+    if p is None:
+        return None
+    try:
+        return _xyz_tuple(p)
+    except ValueError:
+        return None
+
+
+def calculate_vertical_pitch_3d(
+    origin: dict | Sequence[float],
+    target: dict | Sequence[float],
+) -> float | None:
+    """Angle from camera-up. 0 is upright, 90 horizontal, 180 inverted.
+
+    NLF camera +Y points toward the feet, so upright is (0, -1, 0).
+    """
+    a = _point3(origin)
+    b = _point3(target)
+    if a is None or b is None:
+        return None
+    direction = _unit((b[0] - a[0], b[1] - a[1], b[2] - a[2]))
+    if direction is None:
+        return None
+    cos_pitch = max(-1.0, min(1.0, direction[0] * _CAMERA_UP[0] + direction[1] * _CAMERA_UP[1] + direction[2] * _CAMERA_UP[2]))
+    return math.degrees(math.acos(cos_pitch))
+
+
+def calculate_signed_torso_pitch_3d(
+    origin: dict | Sequence[float],
+    tip: dict | Sequence[float],
+    joints3d: Mapping[str, Sequence[float]],
+) -> float | None:
+    """Signed sagittal angle in the torso frame. 0 hangs down, +90 is forward, -90 is back."""
+    pelvis = _point3(joints3d.get("Pelvis"))
+    neck = _point3(joints3d.get("Neck"))
+    left = _point3(joints3d.get("L_Shoulder"))
+    right = _point3(joints3d.get("R_Shoulder"))
+    start = _point3(origin)
+    end = _point3(tip)
+    if None in (pelvis, neck, left, right, start, end):
+        return None
+    assert pelvis and neck and left and right and start and end
+    up = _unit((neck[0] - pelvis[0], neck[1] - pelvis[1], neck[2] - pelvis[2]))
+    if up is None:
+        return None
+    raw_right = (right[0] - left[0], right[1] - left[1], right[2] - left[2])
+    along = raw_right[0] * up[0] + raw_right[1] * up[1] + raw_right[2] * up[2]
+    right_ortho = _unit((raw_right[0] - up[0] * along, raw_right[1] - up[1] * along, raw_right[2] - up[2] * along))
+    if right_ortho is None:
+        return None
+    forward = _unit((
+        up[1] * right_ortho[2] - up[2] * right_ortho[1],
+        up[2] * right_ortho[0] - up[0] * right_ortho[2],
+        up[0] * right_ortho[1] - up[1] * right_ortho[0],
+    ))
+    if forward is None:
+        return None
+    limb = (end[0] - start[0], end[1] - start[1], end[2] - start[2])
+    down = (-up[0], -up[1], -up[2])
+    return math.degrees(math.atan2(
+        limb[0] * forward[0] + limb[1] * forward[1] + limb[2] * forward[2],
+        limb[0] * down[0] + limb[1] * down[1] + limb[2] * down[2],
+    ))
 
 
 def calculate_angle(a: dict, b: dict, c: dict) -> Optional[float]:
