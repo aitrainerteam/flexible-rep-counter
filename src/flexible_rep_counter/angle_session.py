@@ -1,9 +1,10 @@
 """Skeleton-agnostic 3D angle session: eight named scalars, no landmark indices."""
 from __future__ import annotations
 
+import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Mapping, Optional
 
 from flexible_rep_counter.core.math_engine import PeakDetector, _validate_timestamp_ms
 from flexible_rep_counter.core.scalar_angle_selector import (
@@ -11,12 +12,15 @@ from flexible_rep_counter.core.scalar_angle_selector import (
     compute_variances_from_histories,
     dominance_lock_ready,
     observed_fraction,
+    require_named_samples,
     require_product_samples,
     summarize_rep_dominance,
     top_variance_candidate,
 )
 from flexible_rep_counter.core.settings_3d import Angle3dConfig, load_3d_config
 from flexible_rep_counter.types import AngleSample, AngleStepResult
+
+CombineMode = Literal["any", "all"]
 
 # Mirrored-limb observation window. Same durations as the 2D pending switch.
 _MIRROR_PENDING_MIN_MS = 300.0
@@ -158,8 +162,8 @@ class _MirrorPending:
 class AngleRepCounterSession:
     """selecting -> fixed joint -> calibration -> counting.
 
-    ``process_frame`` takes exactly eight product :class:`AngleSample` values.
-    ``None``/unknown frames hold detector state. Predicted values may continue
+    Default mode: ``process_frame`` takes exactly eight product :class:`AngleSample`
+    values. ``None``/unknown frames hold detector state. Predicted values may continue
     tracking after lock but do not count toward selection evidence.
 
     On limb lock the winning selection detector is carried into tracking. Displayed
@@ -170,20 +174,87 @@ class AngleRepCounterSession:
     quiet and its mirrored partner is the one cycling, the display becomes the
     incumbent shown count plus that partner's not-yet-shown raw reps, and the
     partner detector is carried the same way as the first lock.
+
+    Pinned mode: pass ``pinned_min_rom_deg`` (anatomical key → min ROM degrees) and
+    ``combine`` (``any`` / ``all``). Selection and mirror handoff are skipped; only
+    those keys are watched from the first frame, and session ``reps`` is the combined
+    count after each joint clears its own min ROM.
     """
 
-    def __init__(self, config: Angle3dConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: Angle3dConfig | None = None,
+        *,
+        pinned_min_rom_deg: Mapping[str, float] | None = None,
+        combine: CombineMode | None = None,
+    ) -> None:
         self.cfg = config if config is not None else load_3d_config()
+        self._pinned_min_rom_deg: dict[str, float] | None = None
+        self._combine: CombineMode | None = None
+        if pinned_min_rom_deg is not None:
+            if combine not in ("any", "all"):
+                raise ValueError('pinned mode requires combine="any" or combine="all"')
+            if not pinned_min_rom_deg:
+                raise ValueError("pinned_min_rom_deg must be a non-empty mapping")
+            if combine == "all" and len(pinned_min_rom_deg) < 2:
+                raise ValueError('combine="all" requires at least two pinned angles')
+            pinned: dict[str, float] = {}
+            for key, rom in pinned_min_rom_deg.items():
+                if not isinstance(key, str) or not key:
+                    raise ValueError(f"pinned angle key must be a non-empty string, got {key!r}")
+                value = float(rom)
+                if not math.isfinite(value) or value <= 0.0:
+                    raise ValueError(f"pinned min ROM for {key!r} must be a positive finite number")
+                pinned[key] = value
+            self._pinned_min_rom_deg = pinned
+            self._combine = combine
+        elif combine is not None:
+            raise ValueError("combine requires pinned_min_rom_deg")
+        self._active_keys: tuple[str, ...] = (
+            tuple(self._pinned_min_rom_deg.keys())
+            if self._pinned_min_rom_deg is not None
+            else PRODUCT_ANGLE_KEYS
+        )
         self._reset_state()
 
+    @property
+    def is_pinned(self) -> bool:
+        return self._pinned_min_rom_deg is not None
+
+    @property
+    def pinned_angle_keys(self) -> tuple[str, ...] | None:
+        if self._pinned_min_rom_deg is None:
+            return None
+        return self._active_keys
+
     def _reset_state(self) -> None:
+        keys = self._active_keys
         self.phase: str = "idle"
         self.tracked_joint: Optional[str] = None
-        self._histories: dict[str, list[Optional[float]]] = {k: [] for k in PRODUCT_ANGLE_KEYS}
-        self._evidence: dict[str, list[str]] = {k: [] for k in PRODUCT_ANGLE_KEYS}
-        self._select_detectors: dict[str, PeakDetector] = {
-            k: PeakDetector(**self.cfg.peak_detector_kwargs()) for k in PRODUCT_ANGLE_KEYS
-        }
+        self._histories: dict[str, list[Optional[float]]] = {k: [] for k in keys}
+        self._evidence: dict[str, list[str]] = {k: [] for k in keys}
+        if self._pinned_min_rom_deg is not None:
+            self._select_detectors = {
+                k: PeakDetector(
+                    **{
+                        **self.cfg.peak_detector_kwargs(),
+                        "min_range_gate_degrees": self._pinned_min_rom_deg[k],
+                        "self_calibration_enabled": False,
+                        "min_cycle_span_degrees": self._pinned_min_rom_deg[k],
+                    }
+                )
+                for k in keys
+            }
+            self._combined_reps: int = 0
+            self._consumed_cycle_ts: dict[str, deque[float]] = {
+                k: deque(maxlen=_CYCLE_LOG_LIMIT) for k in keys
+            }
+        else:
+            self._select_detectors = {
+                k: PeakDetector(**self.cfg.peak_detector_kwargs()) for k in keys
+            }
+            self._combined_reps = 0
+            self._consumed_cycle_ts = {k: deque(maxlen=_CYCLE_LOG_LIMIT) for k in keys}
         self._count_detector: Optional[PeakDetector] = None
         # Raw detector count at limb lock. Display stays 0 until the carried
         # detector completes one more validated cycle, then exposes the full raw count.
@@ -193,11 +264,11 @@ class AngleRepCounterSession:
         self._rep_offset: Optional[int] = None
         self._shown_floor: int = 0
         # Raw reps of each joint already included in the displayed total.
-        self._credited_raw: dict[str, int] = {k: 0 for k in PRODUCT_ANGLE_KEYS}
-        self._raw_seen: dict[str, int] = {k: 0 for k in PRODUCT_ANGLE_KEYS}
-        self._rose_this_frame: dict[str, bool] = {k: False for k in PRODUCT_ANGLE_KEYS}
+        self._credited_raw: dict[str, int] = {k: 0 for k in keys}
+        self._raw_seen: dict[str, int] = {k: 0 for k in keys}
+        self._rose_this_frame: dict[str, bool] = {k: False for k in keys}
         self._cycle_log: dict[str, deque[tuple[float, float]]] = {
-            k: deque(maxlen=_CYCLE_LOG_LIMIT) for k in PRODUCT_ANGLE_KEYS
+            k: deque(maxlen=_CYCLE_LOG_LIMIT) for k in keys
         }
         self._pending: Optional[_MirrorPending] = None
         self._rearm_raw: Optional[int] = None
@@ -263,13 +334,56 @@ class AngleRepCounterSession:
 
     def _trim(self) -> None:
         cap = self.cfg.max_buffer_frames
-        for key in PRODUCT_ANGLE_KEYS:
+        for key in self._active_keys:
             if len(self._histories[key]) > cap:
                 self._histories[key] = self._histories[key][-cap:]
                 self._evidence[key] = self._evidence[key][-cap:]
 
     def _observed_fractions(self) -> dict[str, float]:
-        return {key: observed_fraction(self._evidence[key]) for key in PRODUCT_ANGLE_KEYS}
+        return {key: observed_fraction(self._evidence[key]) for key in self._active_keys}
+
+    def _unconsumed_cycles(self, key: str, now_ms: float) -> list[float]:
+        lo = float(now_ms) - _SYNC_WINDOW_MS
+        consumed = set(self._consumed_cycle_ts[key])
+        return [
+            ts
+            for ts, _ in self._cycle_log[key]
+            if ts >= lo and ts not in consumed
+        ]
+
+    def _combine_pinned_reps(self, now_ms: float) -> None:
+        """Emit combined reps from pinned joint cycle logs under combine any/all."""
+        assert self._combine is not None
+        while True:
+            pending = {key: self._unconsumed_cycles(key, now_ms) for key in self._active_keys}
+            if self._combine == "any":
+                earliest: Optional[tuple[float, str]] = None
+                for key, stamps in pending.items():
+                    if not stamps:
+                        continue
+                    ts = stamps[0]
+                    if earliest is None or ts < earliest[0] or (ts == earliest[0] and key < earliest[1]):
+                        earliest = (ts, key)
+                if earliest is None:
+                    return
+                emit_ts, winner = earliest
+                self._consumed_cycle_ts[winner].append(emit_ts)
+                # Same movement on other pinned joints inside the window is not another rep.
+                for key, stamps in pending.items():
+                    if key == winner:
+                        continue
+                    for ts in stamps:
+                        if abs(ts - emit_ts) <= _SYNC_WINDOW_MS:
+                            self._consumed_cycle_ts[key].append(ts)
+                self._combined_reps += 1
+                continue
+            # combine == "all"
+            if any(not stamps for stamps in pending.values()):
+                return
+            chosen = {key: stamps[0] for key, stamps in pending.items()}
+            for key, ts in chosen.items():
+                self._consumed_cycle_ts[key].append(ts)
+            self._combined_reps += 1
 
     def _elapsed_sec(self, timestamp_ms: float) -> float:
         if self._select_started_ms is None:
@@ -473,6 +587,58 @@ class AngleRepCounterSession:
         self._activate_mirror(joint, mirror, shown)
         return True
 
+    def _process_pinned_frame(
+        self,
+        parsed: dict[str, AngleSample],
+        ts: float,
+        *,
+        frame_id: Optional[str],
+    ) -> AngleStepResult:
+        assert self._pinned_min_rom_deg is not None and self._combine is not None
+        entered = self.phase == "idle"
+        if entered:
+            self.phase = "tracking"
+            # Display one representative key; combine still watches every pinned angle.
+            self.tracked_joint = self._active_keys[0]
+            self._count_detector = self._select_detectors[self.tracked_joint]
+            self._raw_at_lock = 0
+            self._credit_revealed = True
+            self._rep_offset = None
+
+        for key, sample in parsed.items():
+            self._histories[key].append(sample.value)
+            self._evidence[key].append(sample.evidence)
+        self._trim()
+
+        for key, sample in parsed.items():
+            self._select_detectors[key].update(
+                sample.value, timestamp_ms=ts, frame_id=frame_id
+            )
+            self._note_cycles(key, self._select_detectors[key], ts)
+
+        self._combine_pinned_reps(ts)
+        joint = self.tracked_joint
+        assert joint is not None
+        detector = self._select_detectors[joint]
+        self._count_detector = detector
+        result = self._result(
+            reps=int(self._combined_reps),
+            tracked_joint=joint,
+            angle_3d_value=parsed[joint].value,
+            detector=detector,
+            phase="tracking",
+            status_message=f"pinned {self._combine} {','.join(self._active_keys)}",
+            tracked_joint_changed=entered,
+            calibration_started=entered,
+            calibration_locked=False,
+            leader_key=joint,
+        )
+        # External LazyForm ROM replaces PeakDetector self-calibration.
+        result.calibration_complete = True
+        self._last_result = result
+        self._last_timestamp_ms = ts
+        return result
+
     def process_frame(
         self,
         samples: dict[str, AngleSample],
@@ -480,14 +646,17 @@ class AngleRepCounterSession:
         *,
         frame_id: Optional[str] = None,
     ) -> AngleStepResult:
-        parsed = require_product_samples(samples)
+        if self._pinned_min_rom_deg is not None:
+            parsed = require_named_samples(samples, self._active_keys)
+        else:
+            parsed = require_product_samples(samples)
         ts = _validate_timestamp_ms(timestamp_ms)
         if self._last_timestamp_ms is not None and ts < self._last_timestamp_ms:
             raise ValueError(
                 f"timestamp_ms must be non-decreasing: got {ts} < {self._last_timestamp_ms}"
             )
         self._frame_index += 1
-        self._rose_this_frame = {k: False for k in PRODUCT_ANGLE_KEYS}
+        self._rose_this_frame = {k: False for k in self._active_keys}
         usable = {k: s for k, s in parsed.items() if s.value is not None}
         if not usable:
             # Missing 3D samples are not stillness. Don't let the gap expire a
@@ -500,6 +669,9 @@ class AngleRepCounterSession:
             self._last_result = held
             self._last_timestamp_ms = ts
             return held
+
+        if self._pinned_min_rom_deg is not None:
+            return self._process_pinned_frame(parsed, ts, frame_id=frame_id)
 
         if self.phase == "idle":
             self.phase = "selecting"

@@ -25,18 +25,26 @@ PRODUCT_ANGLE_KEYS: tuple[str, ...] = (
 )
 
 
-def require_product_samples(samples: dict[str, AngleSample]) -> dict[str, AngleSample]:
+def require_named_samples(
+    samples: dict[str, AngleSample],
+    keys: tuple[str, ...],
+) -> dict[str, AngleSample]:
     if not isinstance(samples, dict):
-        raise TypeError("samples must be a dict of product angle keys")
-    extra = set(samples) - set(PRODUCT_ANGLE_KEYS)
-    missing = set(PRODUCT_ANGLE_KEYS) - set(samples)
+        raise TypeError("samples must be a dict of named AngleSample values")
+    if not keys:
+        raise ValueError("keys must be a non-empty tuple of angle names")
+    key_set = set(keys)
+    if len(key_set) != len(keys):
+        raise ValueError(f"keys must be unique, got {list(keys)}")
+    extra = set(samples) - key_set
+    missing = key_set - set(samples)
     if extra or missing:
         raise ValueError(
-            "samples must contain exactly the 8 product angles "
-            f"{list(PRODUCT_ANGLE_KEYS)}; extra={sorted(extra)} missing={sorted(missing)}"
+            f"samples must contain exactly the angles {list(keys)}; "
+            f"extra={sorted(extra)} missing={sorted(missing)}"
         )
     out: dict[str, AngleSample] = {}
-    for key in PRODUCT_ANGLE_KEYS:
+    for key in keys:
         sample = samples[key]
         if not isinstance(sample, AngleSample):
             raise TypeError(f"{key} must be an AngleSample, got {type(sample)!r}")
@@ -54,6 +62,10 @@ def require_product_samples(samples: dict[str, AngleSample]) -> dict[str, AngleS
                 raise ValueError(f"{key} missing value must use evidence='unknown'")
             out[key] = sample
     return out
+
+
+def require_product_samples(samples: dict[str, AngleSample]) -> dict[str, AngleSample]:
+    return require_named_samples(samples, PRODUCT_ANGLE_KEYS)
 
 
 def summarize_rep_dominance(rep_counts: dict[str, int]) -> dict[str, Any]:

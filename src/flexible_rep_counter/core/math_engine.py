@@ -360,6 +360,8 @@ class PeakDetector:
         calibration_reps: int = 3,
         calibration_certainty: float = 0.65,
         calibration_force_extra_reps: int = 2,
+        self_calibration_enabled: bool = True,
+        min_cycle_span_degrees: float | None = None,
     ):
         self.smoothing_factor = smoothing_factor
         self.hysteresis = hysteresis
@@ -371,6 +373,16 @@ class PeakDetector:
         self.calibration_reps = max(1, int(calibration_reps))
         self.calibration_certainty = max(0.0, min(1.0, float(calibration_certainty)))
         self.calibration_force_extra_reps = max(0, int(calibration_force_extra_reps))
+        self.self_calibration_enabled = bool(self_calibration_enabled)
+        if min_cycle_span_degrees is not None:
+            span = float(min_cycle_span_degrees)
+            if not math.isfinite(span) or span <= 0.0:
+                raise ValueError(
+                    f"min_cycle_span_degrees must be a positive finite number, got {min_cycle_span_degrees!r}"
+                )
+            self.min_cycle_span_degrees: float | None = span
+        else:
+            self.min_cycle_span_degrees = None
         self.min_range_gate_degrees = min_range_gate_degrees
         self.delta_deadband_degrees = max(0.0, float(delta_deadband_degrees))
         self.range_window_frames = max(1, int(range_window_frames))
@@ -461,7 +473,18 @@ class PeakDetector:
             return max(0.0, self._calibrated_avg_peak - self._calibrated_avg_valley)
         return 0.0
 
+    def _cycle_span_allows_rep(self) -> bool:
+        """True when the newest peak/valley pair clears ``min_cycle_span_degrees``."""
+        if self.min_cycle_span_degrees is None:
+            return True
+        if not self.peaks or not self.valleys:
+            return False
+        span = abs(float(self.peaks[-1]) - float(self.valleys[-1]))
+        return span >= float(self.min_cycle_span_degrees)
+
     def _maybe_lock_calibration(self) -> None:
+        if not self.self_calibration_enabled:
+            return
         if self._calibrated:
             return
         if self.rep_count < self.calibration_reps:
@@ -547,7 +570,9 @@ class PeakDetector:
                 and self.current_peak_value >= self._calibrated_avg_peak - self.peak_margin_pct * rom
             )
         gate_ok = self._range_gate_allows_rep_recording()
-        allow_record_while_gate_closed = (not self._calibrated) and (not gate_ok)
+        allow_record_while_gate_closed = (
+            self.self_calibration_enabled and (not self._calibrated) and (not gate_ok)
+        )
         if not (within_margin and (gate_ok or allow_record_while_gate_closed)):
             if not within_margin:
                 reason = "margin_fail"
@@ -573,7 +598,8 @@ class PeakDetector:
         self._last_event_timestamp_ms = timestamp_ms
         new_rep_count = min(len(self.peaks), len(self.valleys))
         rep_completed = False
-        if new_rep_count > self.rep_count and gate_ok:
+        span_ok = self._cycle_span_allows_rep() if new_rep_count > self.rep_count else True
+        if new_rep_count > self.rep_count and gate_ok and span_ok:
             self.rep_count = new_rep_count
             rep_completed = True
             self._instr_emit(
@@ -587,11 +613,12 @@ class PeakDetector:
                 }
             )
         elif new_rep_count > self.rep_count:
+            reason = "cycle_span_too_small" if gate_ok and not span_ok else "range_gate_closed"
             self._instr_emit(
                 {
                     "event": "rep_block",
                     "kind": "peak",
-                    "reason": "range_gate_closed",
+                    "reason": reason,
                     "rep_count_after_extrema": new_rep_count,
                     "rep_count": self.rep_count,
                 }
@@ -642,7 +669,9 @@ class PeakDetector:
                 and self.current_valley_value <= self._calibrated_avg_valley + self.valley_margin_pct * rom
             )
         gate_ok = self._range_gate_allows_rep_recording()
-        allow_record_while_gate_closed = (not self._calibrated) and (not gate_ok)
+        allow_record_while_gate_closed = (
+            self.self_calibration_enabled and (not self._calibrated) and (not gate_ok)
+        )
         if not (within_margin and (gate_ok or allow_record_while_gate_closed)):
             if not within_margin:
                 reason = "margin_fail"
@@ -668,7 +697,8 @@ class PeakDetector:
         self._last_event_timestamp_ms = timestamp_ms
         new_rep_count = min(len(self.peaks), len(self.valleys))
         rep_completed = False
-        if new_rep_count > self.rep_count and gate_ok:
+        span_ok = self._cycle_span_allows_rep() if new_rep_count > self.rep_count else True
+        if new_rep_count > self.rep_count and gate_ok and span_ok:
             self.rep_count = new_rep_count
             rep_completed = True
             self._instr_emit(
@@ -682,11 +712,12 @@ class PeakDetector:
                 }
             )
         elif new_rep_count > self.rep_count:
+            reason = "cycle_span_too_small" if gate_ok and not span_ok else "range_gate_closed"
             self._instr_emit(
                 {
                     "event": "rep_block",
                     "kind": "valley",
-                    "reason": "range_gate_closed",
+                    "reason": reason,
                     "rep_count_after_extrema": new_rep_count,
                     "rep_count": self.rep_count,
                 }

@@ -840,7 +840,7 @@ def test_tracked_joint_immutable_for_other_families(fast_cfg):
 
 def test_samples_must_be_exactly_eight_product_keys(fast_cfg):
     session = AngleRepCounterSession(fast_cfg)
-    with pytest.raises(ValueError, match="exactly the 8"):
+    with pytest.raises(ValueError, match="exactly the angles"):
         session.process_frame({"left_elbow": _obs(90.0)}, timestamp_ms=0.0)
 
 
@@ -870,4 +870,139 @@ def test_process_frame_propagates_frame_id_to_detectors(fast_cfg):
     assert det.peak_frame_ids and all(fid and ":fid-" in fid for fid in det.peak_frame_ids)
     assert det.valley_frame_ids and all(fid and ":fid-" in fid for fid in det.valley_frame_ids)
     assert det.peak_frame_ids[0] != det.valley_frame_ids[0]
+
+
+def _pinned_frame(keys: tuple[str, ...], values: dict[str, float]) -> dict[str, AngleSample]:
+    out = {k: _unknown() for k in keys}
+    for k, v in values.items():
+        out[k] = _obs(v)
+    return out
+
+
+def test_pinned_rejects_non_pinned_motion(fast_cfg):
+    session = AngleRepCounterSession(
+        fast_cfg,
+        pinned_min_rom_deg={"left_knee": 40.0},
+        combine="any",
+    )
+    assert session.is_pinned
+    assert session.pinned_angle_keys == ("left_knee",)
+    last = None
+    for i in range(180):
+        # Only left_elbow moves — must not count because it is not pinned.
+        last = session.process_frame(
+            _pinned_frame(("left_knee",), {"left_knee": 90.0}),
+            timestamp_ms=i * (1000 / 30),
+        )
+        # Feed left_elbow-shaped motion into the pinned key's idle value — still flat.
+        assert last.phase == "tracking"
+        assert last.reps == 0
+    # Motion on a key that is not in the sample dict is a contract error.
+    with pytest.raises(ValueError, match="exactly the angles"):
+        session.process_frame(_frame("left_elbow", _sine(0)), timestamp_ms=200_000.0)
+
+
+def test_pinned_counts_when_span_meets_min_rom(fast_cfg):
+    session = AngleRepCounterSession(
+        fast_cfg,
+        pinned_min_rom_deg={"left_knee": 40.0},
+        combine="any",
+    )
+    last = None
+    for i in range(200):
+        last = session.process_frame(
+            _pinned_frame(("left_knee",), {"left_knee": _sine(i, amp=50.0, mid=100.0, period=20)}),
+            timestamp_ms=i * (1000 / 30),
+        )
+    assert last is not None
+    assert last.reps >= 2
+    assert last.tracked_joint == "left_knee"
+    assert last.calibration_complete is True
+
+
+def test_pinned_rejects_span_below_min_rom(fast_cfg):
+    session = AngleRepCounterSession(
+        fast_cfg,
+        pinned_min_rom_deg={"left_knee": 80.0},
+        combine="any",
+    )
+    last = None
+    for i in range(220):
+        # Peak-to-valley ~40° — below the 80° pin.
+        last = session.process_frame(
+            _pinned_frame(("left_knee",), {"left_knee": _sine(i, amp=20.0, mid=100.0, period=20)}),
+            timestamp_ms=i * (1000 / 30),
+        )
+    assert last is not None
+    assert last.reps == 0
+
+
+def test_pinned_combine_any_counts_bilateral_once(fast_cfg):
+    keys = ("left_knee", "right_knee")
+    session = AngleRepCounterSession(
+        fast_cfg,
+        pinned_min_rom_deg={"left_knee": 40.0, "right_knee": 40.0},
+        combine="any",
+    )
+    last = None
+    for i in range(200):
+        v = _sine(i, amp=50.0, mid=100.0, period=20)
+        last = session.process_frame(
+            _pinned_frame(keys, {"left_knee": v, "right_knee": v}),
+            timestamp_ms=i * (1000 / 30),
+        )
+    assert last is not None
+    left_raw = int(session._select_detectors["left_knee"].rep_count)
+    right_raw = int(session._select_detectors["right_knee"].rep_count)
+    assert left_raw >= 2 and right_raw >= 2
+    # Combined reps must not be the sum of both knees.
+    assert last.reps < left_raw + right_raw
+    assert last.reps >= 2
+
+
+def test_pinned_combine_all_waits_for_every_joint(fast_cfg):
+    keys = ("left_knee", "right_knee")
+    session = AngleRepCounterSession(
+        fast_cfg,
+        pinned_min_rom_deg={"left_knee": 40.0, "right_knee": 40.0},
+        combine="all",
+    )
+    last = None
+    # Only left knee cycles — no combined reps.
+    for i in range(160):
+        last = session.process_frame(
+            _pinned_frame(
+                keys,
+                {
+                    "left_knee": _sine(i, amp=50.0, mid=100.0, period=20),
+                    "right_knee": 90.0,
+                },
+            ),
+            timestamp_ms=i * (1000 / 30),
+        )
+    assert last is not None
+    assert last.reps == 0
+    assert int(session._select_detectors["left_knee"].rep_count) >= 1
+
+    # Both knees cycle together — combined reps advance.
+    base = 160
+    for i in range(200):
+        v = _sine(i, amp=50.0, mid=100.0, period=20)
+        last = session.process_frame(
+            _pinned_frame(keys, {"left_knee": v, "right_knee": v}),
+            timestamp_ms=(base + i) * (1000 / 30),
+        )
+    assert last is not None
+    assert last.reps >= 1
+
+
+def test_pinned_constructor_validation(fast_cfg):
+    with pytest.raises(ValueError, match="combine"):
+        AngleRepCounterSession(fast_cfg, pinned_min_rom_deg={"left_knee": 40.0})
+    with pytest.raises(ValueError, match="pinned_min_rom_deg"):
+        AngleRepCounterSession(fast_cfg, combine="any")
+    with pytest.raises(ValueError, match="at least two"):
+        AngleRepCounterSession(
+            fast_cfg, pinned_min_rom_deg={"left_knee": 40.0}, combine="all"
+        )
 
