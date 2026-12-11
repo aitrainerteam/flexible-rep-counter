@@ -217,7 +217,7 @@ class AngleRepCounterSession:
             raise ValueError("anchor_rule cannot be combined with pinned_min_rom_deg")
         validate_posture_gates(posture_gates)
         if posture_gates and anchor_rule is not None:
-            raise ValueError("posture_gates belong on swing rules, not anchor rules")
+            raise ValueError("anchor rules carry posture_gates on each anchor, not as a session argument")
         if posture_gates and pinned_min_rom_deg is None:
             raise ValueError("posture_gates require pinned_min_rom_deg")
         self._anchor_rule = anchor_rule

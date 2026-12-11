@@ -154,6 +154,68 @@ def test_two_anchor_near_miss_is_rejected():
     assert back["rejected_count"] == 1
 
 
+def _elbow_rule_with_gates():
+    gate = {
+        "key": "TORSO_PITCH",
+        "type": "vertical_pitch_3d",
+        "joints": ["Pelvis", "Neck"],
+        "op": "gte",
+        "threshold": 55,
+    }
+    elbow = {"key": "LEFT_ELBOW", "type": "angle_3_point", "joints": ["L_Shoulder", "L_Elbow", "L_Wrist"]}
+    return {
+        "mode": "anchors",
+        "min_dwell_ms": 0,
+        "anchors": [
+            {"id": "straight", "combine": "all", "conditions": [{**elbow, "op": "gte", "threshold": 150}], "posture_gates": [gate]},
+            {"id": "bent", "combine": "all", "conditions": [{**elbow, "op": "lte", "threshold": 110}], "posture_gates": [gate]},
+        ],
+    }
+
+
+def _elbow_frame(bent, neck):
+    return {
+        **_pitch_frame(neck),
+        "L_Shoulder": [0.0, 0.0, 0.0],
+        "L_Elbow": [1.0, 0.0, 0.0],
+        "L_Wrist": [1.0, 1.0, 0.0] if bent else [2.0, 0.0, 0.0],
+    }
+
+
+def test_anchor_posture_gates_must_hold_for_a_step_to_match():
+    def run(neck):
+        counter = AnchorCycleCounter(_elbow_rule_with_gates(), ema_alpha=1.0)
+        last = None
+        for i, bent in enumerate([False, True, False]):
+            last = counter.update(_elbow_frame(bent, neck), (i + 1) * 100)
+        return last
+
+    assert run([0, -1, 0])["rep_count"] == 0
+    assert run([0, 0, 1])["rep_count"] == 1
+
+
+def test_anchor_posture_gate_fails_when_its_joints_are_missing():
+    counter = AnchorCycleCounter(_elbow_rule_with_gates(), ema_alpha=1.0)
+    counter.update(_elbow_frame(False, [0, 0, 1]), 100)
+    hidden = _elbow_frame(True, [0, 0, 1])
+    del hidden["Neck"]
+    counter.update(hidden, 200)
+    assert counter.update(_elbow_frame(False, [0, 0, 1]), 300)["rep_count"] == 0
+
+
+def test_posture_gates_are_torso_pitch_only():
+    rule = _elbow_rule_with_gates()
+    rule["anchors"][0]["posture_gates"] = [{
+        "key": "LEFT_HIP",
+        "type": "angle_3_point",
+        "joints": ["L_Shoulder", "L_Hip", "L_Knee"],
+        "op": "gte",
+        "threshold": 150,
+    }]
+    with pytest.raises(ValueError, match="vertical_pitch_3d"):
+        AnchorCycleCounter(rule)
+
+
 def test_signed_swing_cycle_counts_one_up_and_down():
     torso = {
         "Pelvis": [0.0, 0.0, 0.0],

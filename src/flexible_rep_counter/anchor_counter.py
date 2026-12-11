@@ -136,9 +136,11 @@ def validate_anchor_rule(rep_rule: Mapping[str, Any]) -> None:
             if key in keys:
                 raise ValueError(f"duplicate condition key {key!r} on anchor {anchor_id!r}")
             keys.add(key)
+        validate_posture_gates(anchor.get("posture_gates"))
 
 
 def validate_posture_gates(gates: Any) -> None:
+    """Body-position gates are vertical_pitch_3d conditions."""
     if gates is None:
         return
     if not isinstance(gates, list):
@@ -146,6 +148,8 @@ def validate_posture_gates(gates: Any) -> None:
     keys: set[str] = set()
     for gate in gates:
         _validate_condition(gate, "posture gate")
+        if gate["type"] != "vertical_pitch_3d":
+            raise ValueError(f"posture gate type {gate['type']!r} must be vertical_pitch_3d")
         key = str(gate["key"])
         if key in keys:
             raise ValueError(f"duplicate posture gate key {key!r}")
@@ -174,7 +178,11 @@ def posture_gates_ok(
 
 
 class AnchorCycleCounter:
-    """First confirmed anchor is the start. One rep is a full ring back to that anchor."""
+    """First confirmed anchor is the start. One rep is a full ring back to that anchor.
+
+    An anchor matches when its conditions combine and every one of its posture gates
+    is observed on the current frame with its smoothed value meeting the gate.
+    """
 
     def __init__(self, rep_rule: Mapping[str, Any], *, ema_alpha: float = 0.7) -> None:
         validate_anchor_rule(rep_rule)
@@ -186,11 +194,12 @@ class AnchorCycleCounter:
         seen: set[str] = set()
         self.metrics: list[dict[str, Any]] = []
         for anchor in self.anchors:
-            for condition in anchor["conditions"]:
+            for condition in [*anchor["conditions"], *(anchor.get("posture_gates") or [])]:
                 if condition["key"] in seen:
                     continue
                 seen.add(condition["key"])
                 self.metrics.append({**condition, "smoothed": None, "raw": None})
+        self._metric_by_key = {str(m["key"]): m for m in self.metrics}
         self.last_timestamp_ms: float | None = None
         self.rep_count = 0
         self.rejected_count = 0
@@ -217,7 +226,12 @@ class AnchorCycleCounter:
 
     def _matches(self, anchor: Mapping[str, Any], values: Mapping[str, float | None]) -> bool:
         flags = [condition_met(c, values.get(str(c["key"]))) for c in anchor["conditions"]]
-        return all(flags) if anchor["combine"] == "all" else any(flags)
+        if not (all(flags) if anchor["combine"] == "all" else any(flags)):
+            return False
+        return all(
+            self._metric_by_key[str(g["key"])]["raw"] is not None and condition_met(g, values.get(str(g["key"])))
+            for g in anchor.get("posture_gates") or []
+        )
 
     def _confirm(self, anchor_id: str, timestamp_ms: float, events: list[dict[str, Any]]) -> None:
         if self.start_anchor_id is None:
