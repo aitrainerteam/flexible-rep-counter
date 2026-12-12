@@ -13,6 +13,7 @@ from flexible_rep_counter.core.scalar_angle_selector import (
     compute_variances_from_histories,
     dominance_lock_ready,
     observed_fraction,
+    passes_selection_gates,
     require_named_samples,
     require_product_samples,
     summarize_rep_dominance,
@@ -167,6 +168,11 @@ class AngleRepCounterSession:
     values. ``None``/unknown frames hold detector state. Predicted values may continue
     tracking after lock but do not count toward selection evidence.
 
+    Selection locks as soon as one or more angles clear the variance/ROM gates
+    (after ``min_sec`` / ``min_frames``). Mirrored or unrelated co-leaders still
+    resolve to a single key: earliest clear ROM when scores are similar, otherwise
+    the stronger score. Ambiguous clear motion never stays unlocked.
+
     On limb lock the winning selection detector is carried into tracking. Displayed
     reps stay 0 until that detector completes one more validated cycle, then jump
     to the full raw count (pre-lock cycles plus the new one).
@@ -297,6 +303,9 @@ class AngleRepCounterSession:
         self._select_started_ms: Optional[float] = None
         self._select_frames: int = 0
         self._dominance_streak: int = 0
+        self._variance_streak: int = 0
+        self._variance_streak_key: Optional[str] = None
+        self._first_clear_ms: dict[str, float] = {}
         self._anchor = AnchorCycleCounter(self._anchor_rule) if self._anchor_rule is not None else None
         self._gate_ema: dict[str, float | None] = {}
         self._last_timestamp_ms: Optional[float] = None
@@ -489,23 +498,63 @@ class AngleRepCounterSession:
         self._last_timestamp_ms = timestamp_ms
         return result
 
+    def _record_first_clear(
+        self,
+        variances: dict[str, Any],
+        fractions: dict[str, float],
+        timestamp_ms: float,
+    ) -> None:
+        for key, data in variances.items():
+            if key in self._first_clear_ms:
+                continue
+            if passes_selection_gates(
+                self.cfg, data, observed_fraction_value=fractions.get(key, 0.0)
+            ):
+                self._first_clear_ms[key] = float(timestamp_ms)
+
     def _try_lock(self, timestamp_ms: float) -> Optional[str]:
         elapsed = self._elapsed_sec(timestamp_ms)
         if elapsed < self.cfg.min_sec or self._select_frames < self.cfg.min_frames:
             return None
         variances = compute_variances_from_histories(self._histories, self.cfg)
         fractions = self._observed_fractions()
+        self._record_first_clear(variances, fractions, timestamp_ms)
         rep_counts = {k: self._select_detectors[k].rep_count for k in PRODUCT_ANGLE_KEYS}
         rep_dom = summarize_rep_dominance(rep_counts)
-        dominant = dominance_lock_ready(variances, rep_dom, self.cfg, observed_fractions=fractions)
+        dominant = dominance_lock_ready(
+            variances,
+            rep_dom,
+            self.cfg,
+            observed_fractions=fractions,
+            first_clear_ms=self._first_clear_ms,
+        )
         if dominant is not None:
             self._dominance_streak += 1
             if self._dominance_streak >= self.cfg.dominance_streak_frames:
                 return dominant
         else:
             self._dominance_streak = 0
+        candidate = top_variance_candidate(
+            variances,
+            self.cfg,
+            observed_fractions=fractions,
+            first_clear_ms=self._first_clear_ms,
+        )
+        if candidate is None:
+            self._variance_streak = 0
+            self._variance_streak_key = None
+            return None
+        if self._variance_streak_key == candidate:
+            self._variance_streak += 1
+        else:
+            self._variance_streak_key = candidate
+            self._variance_streak = 1
+        # Clear gates (one or many) lock after a short streak. After the fallback
+        # deadline, lock on the first clear frame without waiting out the streak.
+        if self._variance_streak >= self.cfg.dominance_streak_frames:
+            return candidate
         if elapsed >= self.cfg.variance_fallback_sec:
-            return top_variance_candidate(variances, self.cfg, observed_fractions=fractions)
+            return candidate
         return None
 
     def _activate_mirror(self, incumbent: str, candidate_key: str, incumbent_shown: int) -> None:
@@ -756,7 +805,13 @@ class AngleRepCounterSession:
                 return self._lock(lock_key, ts)
             variances = compute_variances_from_histories(self._histories, self.cfg)
             fractions = self._observed_fractions()
-            leader = top_variance_candidate(variances, self.cfg, observed_fractions=fractions)
+            self._record_first_clear(variances, fractions, ts)
+            leader = top_variance_candidate(
+                variances,
+                self.cfg,
+                observed_fractions=fractions,
+                first_clear_ms=self._first_clear_ms,
+            )
             result = self._result(
                 reps=0,
                 tracked_joint=None,

@@ -357,6 +357,68 @@ def test_variance_timeout_lock(fast_cfg):
     assert last.tracked_joint == "left_hip"
 
 
+def test_bilateral_similar_knees_lock_instead_of_stalling(fast_cfg):
+    """Symmetric knee ROM must lock one side, not stay selecting forever."""
+    session = AngleRepCounterSession(fast_cfg)
+    last = None
+    for i in range(120):
+        samples = {k: _obs(90.0) for k in PRODUCT_ANGLE_KEYS}
+        angle = _sine(i, amp=55.0, mid=110.0, period=18)
+        samples["left_knee"] = _obs(angle)
+        samples["right_knee"] = _obs(angle)
+        last = session.process_frame(samples, timestamp_ms=i * (1000 / 30))
+        if last.phase == "tracking":
+            break
+    assert last is not None
+    assert last.phase == "tracking"
+    assert last.tracked_joint in ("left_knee", "right_knee")
+
+
+def test_first_clear_rom_preferred_when_scores_similar(fast_cfg):
+    """When both knees clear, lock the side that cleared first."""
+    session = AngleRepCounterSession(fast_cfg)
+    last = None
+    for i in range(160):
+        samples = {k: _obs(90.0) for k in PRODUCT_ANGLE_KEYS}
+        # Left moves first; right joins later with matching amplitude.
+        samples["left_knee"] = _obs(_sine(i, amp=55.0, mid=110.0, period=18))
+        if i >= 25:
+            samples["right_knee"] = _obs(_sine(i - 25, amp=55.0, mid=110.0, period=18))
+        last = session.process_frame(samples, timestamp_ms=i * (1000 / 30))
+        if last.phase == "tracking":
+            break
+    assert last is not None
+    assert last.tracked_joint == "left_knee"
+
+
+def test_top_variance_candidate_picks_when_similar():
+    from flexible_rep_counter.core.scalar_angle_selector import top_variance_candidate
+    from flexible_rep_counter.core.settings_3d import load_3d_config
+
+    cfg = load_3d_config(Path(__file__).resolve().parents[1] / "configs" / "nlf_3d.toml")
+    variances = {
+        "left_knee": {
+            "medianWindowVariance": 40.0,
+            "activeWindowCount": 5,
+            "smoothedRangeDeg": 50.0,
+        },
+        "right_knee": {
+            "medianWindowVariance": 38.0,
+            "activeWindowCount": 5,
+            "smoothedRangeDeg": 48.0,
+        },
+    }
+    fractions = {k: 1.0 for k in PRODUCT_ANGLE_KEYS}
+    # Close scores used to return None; must pick, preferring earlier clear.
+    picked = top_variance_candidate(
+        variances,
+        cfg,
+        observed_fractions=fractions,
+        first_clear_ms={"right_knee": 1000.0, "left_knee": 2000.0},
+    )
+    assert picked == "right_knee"
+
+
 def test_none_state_holding(fast_cfg):
     session = AngleRepCounterSession(fast_cfg)
     last = None

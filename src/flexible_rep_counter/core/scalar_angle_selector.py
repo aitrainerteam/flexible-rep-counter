@@ -1,7 +1,7 @@
 """Variance-based selection over named scalar angle series (no landmark indices)."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from flexible_rep_counter.core.math_engine import (
     MIN_VARIANCE_THRESHOLD,
@@ -128,15 +128,38 @@ def observed_fraction(evidence_history: list[str]) -> float:
     return n / len(evidence_history)
 
 
+def passes_selection_gates(
+    cfg: Angle3dConfig,
+    data: dict[str, Any],
+    *,
+    observed_fraction_value: float,
+) -> bool:
+    """True when observation fraction and variance/ROM gates all clear."""
+    if float(observed_fraction_value) < cfg.min_observed_fraction:
+        return False
+    ok, _ = _eligibility(cfg, data)
+    return ok
+
+
 def top_variance_candidate(
     variances: dict[str, dict[str, Any]],
     cfg: Angle3dConfig,
     *,
     observed_fractions: dict[str, float],
+    first_clear_ms: Mapping[str, float] | None = None,
 ) -> Optional[str]:
+    """Pick a clear gate winner.
+
+    Multiple clear angles (mirrored or not) always resolve to one key. When the
+    top scores are within ``second_best_ratio``, prefer the earliest clear ROM,
+    then higher score, then stable key order. Never return ``None`` solely because
+    two clear candidates are similar.
+    """
     ranked: list[tuple[float, str]] = []
     for key, data in variances.items():
-        if observed_fractions.get(key, 0.0) < cfg.min_observed_fraction:
+        if not passes_selection_gates(
+            cfg, data, observed_fraction_value=observed_fractions.get(key, 0.0)
+        ):
             continue
         ok, score = _eligibility(cfg, data)
         if not ok:
@@ -146,11 +169,23 @@ def top_variance_candidate(
     if not ranked:
         return None
     top_score, top_key = ranked[0]
-    if len(ranked) >= 2:
-        second_score, _ = ranked[1]
-        if second_score > 0 and top_score < second_score * cfg.second_best_ratio:
-            return None
-    return top_key
+    if len(ranked) == 1 or top_score <= 0.0:
+        return top_key
+    second_score, _ = ranked[1]
+    similar = second_score > 0.0 and top_score < second_score * cfg.second_best_ratio
+    if not similar:
+        return top_key
+    threshold = top_score / cfg.second_best_ratio
+    pool = [(score, key) for score, key in ranked if score >= threshold]
+
+    def _pick_key(item: tuple[float, str]) -> tuple[float, float, str]:
+        score, key = item
+        clear_at = float("inf")
+        if first_clear_ms is not None and key in first_clear_ms:
+            clear_at = float(first_clear_ms[key])
+        return (clear_at, -score, key)
+
+    return min(pool, key=_pick_key)[1]
 
 
 def dominance_lock_ready(
@@ -159,6 +194,7 @@ def dominance_lock_ready(
     cfg: Angle3dConfig,
     *,
     observed_fractions: dict[str, float],
+    first_clear_ms: Mapping[str, float] | None = None,
 ) -> Optional[str]:
     leader = rep_dom.get("leaderKey")
     if not isinstance(leader, str):
@@ -176,7 +212,10 @@ def dominance_lock_ready(
     if not ok:
         return None
     variance_winner = top_variance_candidate(
-        variances, cfg, observed_fractions=observed_fractions
+        variances,
+        cfg,
+        observed_fractions=observed_fractions,
+        first_clear_ms=first_clear_ms,
     )
     if variance_winner is not None and variance_winner != leader:
         return None
