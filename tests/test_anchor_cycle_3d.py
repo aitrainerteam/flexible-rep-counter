@@ -134,6 +134,65 @@ def test_overlap_is_ignored_and_dwell_is_wall_clock():
     assert counter.update(_pitch_frame([0, -1, 0]), 450)["events"][0]["type"] == "anchor"
 
 
+def _elbow_condition(side: str, op: str, threshold: float) -> dict:
+    prefix = "L" if side == "LEFT" else "R"
+    return {
+        "key": f"{side}_ELBOW",
+        "type": "angle_3_point",
+        "joints": [f"{prefix}_Shoulder", f"{prefix}_Elbow", f"{prefix}_Wrist"],
+        "op": op,
+        "threshold": threshold,
+    }
+
+
+def _or_elbow_rule():
+    return {
+        "mode": "anchors",
+        "min_dwell_ms": 0,
+        "anchors": [
+            {
+                "id": "straight",
+                "options": [
+                    {"id": "option_a", "combine": "all", "conditions": [_elbow_condition("LEFT", "gte", 150)]},
+                    {"id": "option_b", "combine": "all", "conditions": [_elbow_condition("RIGHT", "gte", 150)]},
+                ],
+            },
+            {
+                "id": "bent",
+                "options": [
+                    {"id": "option_a", "combine": "all", "conditions": [_elbow_condition("LEFT", "lte", 110)]},
+                    {"id": "option_b", "combine": "all", "conditions": [_elbow_condition("RIGHT", "lte", 110)]},
+                ],
+            },
+        ],
+    }
+
+
+def _one_arm_frame(side: str, bent: bool) -> dict:
+    prefix = "L" if side == "LEFT" else "R"
+    return {
+        f"{prefix}_Shoulder": [0.0, 0.0, 0.0],
+        f"{prefix}_Elbow": [1.0, 0.0, 0.0],
+        f"{prefix}_Wrist": [1.0, 1.0, 0.0] if bent else [2.0, 0.0, 0.0],
+    }
+
+
+def test_anchor_or_options_count_when_only_one_side_is_visible():
+    counter = AnchorCycleCounter(_or_elbow_rule(), ema_alpha=1.0)
+    last = None
+    for i, bent in enumerate([False, True, False]):
+        last = counter.update(_one_arm_frame("RIGHT", bent), (i + 1) * 100)
+    assert last["rep_count"] == 1
+
+
+def test_anchor_or_options_reject_flat_fields_on_the_same_anchor():
+    rule = _or_elbow_rule()
+    rule["anchors"][0]["combine"] = "all"
+    rule["anchors"][0]["conditions"] = [_elbow_condition("LEFT", "gte", 150)]
+    with pytest.raises(ValueError, match="belong inside each option"):
+        AnchorCycleCounter(rule)
+
+
 def test_two_anchor_near_miss_is_rejected():
     rule = _rule()
     rule["anchors"][1]["conditions"].append({

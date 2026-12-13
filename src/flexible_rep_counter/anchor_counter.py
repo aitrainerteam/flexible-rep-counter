@@ -105,6 +105,48 @@ def _validate_condition(condition: Mapping[str, Any], label: str) -> None:
     raise ValueError(f'{label} op {op!r} is not lte, gte, or between')
 
 
+def anchor_options_of(anchor: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    options = anchor.get("options")
+    if options is None:
+        return [anchor]
+    if not isinstance(options, list):
+        raise ValueError(f'anchor {anchor.get("id")!r} options must be an array')
+    return options
+
+
+def _validate_option_list(options: Any, label: str) -> None:
+    if not isinstance(options, list) or len(options) < 2:
+        raise ValueError(f"{label} options must list at least two OR groups")
+    ids: set[str] = set()
+    for option in options:
+        if not isinstance(option, Mapping):
+            raise ValueError(f"every {label} option must be an object")
+        option_id = option.get("id")
+        if not isinstance(option_id, str) or not option_id:
+            raise ValueError(f"every {label} option needs a non-empty id")
+        if option_id in ids:
+            raise ValueError(f"duplicate {label} option id {option_id!r}")
+        ids.add(option_id)
+        if "options" in option:
+            raise ValueError(f'{label} option {option_id!r} cannot nest options')
+
+
+def _validate_condition_group(group: Mapping[str, Any], label: str) -> None:
+    if group.get("combine") not in ("all", "any"):
+        raise ValueError(f'{label} combine must be "all" or "any"')
+    conditions = group.get("conditions")
+    if not isinstance(conditions, list) or not conditions:
+        raise ValueError(f"{label} needs at least one condition")
+    keys: set[str] = set()
+    for condition in conditions:
+        _validate_condition(condition, f"{label} condition")
+        key = str(condition["key"])
+        if key in keys:
+            raise ValueError(f"duplicate condition key {key!r} on {label}")
+        keys.add(key)
+    validate_posture_gates(group.get("posture_gates"))
+
+
 def validate_anchor_rule(rep_rule: Mapping[str, Any]) -> None:
     if not isinstance(rep_rule, Mapping) or rep_rule.get("mode") != "anchors":
         raise ValueError('anchor rule mode must be "anchors"')
@@ -124,19 +166,16 @@ def validate_anchor_rule(rep_rule: Mapping[str, Any]) -> None:
         if anchor_id in ids:
             raise ValueError(f"duplicate anchor id {anchor_id!r}")
         ids.add(anchor_id)
-        if anchor.get("combine") not in ("all", "any"):
-            raise ValueError(f'anchor {anchor_id!r} combine must be "all" or "any"')
-        conditions = anchor.get("conditions")
-        if not isinstance(conditions, list) or not conditions:
-            raise ValueError(f"anchor {anchor_id!r} needs at least one condition")
-        keys: set[str] = set()
-        for condition in conditions:
-            _validate_condition(condition, f"anchor {anchor_id!r} condition")
-            key = str(condition["key"])
-            if key in keys:
-                raise ValueError(f"duplicate condition key {key!r} on anchor {anchor_id!r}")
-            keys.add(key)
-        validate_posture_gates(anchor.get("posture_gates"))
+        if "options" in anchor:
+            if "combine" in anchor or "conditions" in anchor:
+                raise ValueError(
+                    f'anchor {anchor_id!r} has options, so combine/conditions belong inside each option'
+                )
+            _validate_option_list(anchor.get("options"), f"anchor {anchor_id!r}")
+            for option in anchor["options"]:
+                _validate_condition_group(option, f'anchor {anchor_id!r} option {option["id"]!r}')
+            continue
+        _validate_condition_group(anchor, f"anchor {anchor_id!r}")
 
 
 def validate_posture_gates(gates: Any) -> None:
@@ -194,11 +233,12 @@ class AnchorCycleCounter:
         seen: set[str] = set()
         self.metrics: list[dict[str, Any]] = []
         for anchor in self.anchors:
-            for condition in [*anchor["conditions"], *(anchor.get("posture_gates") or [])]:
-                if condition["key"] in seen:
-                    continue
-                seen.add(condition["key"])
-                self.metrics.append({**condition, "smoothed": None, "raw": None})
+            for group in anchor_options_of(anchor):
+                for condition in [*group["conditions"], *(group.get("posture_gates") or [])]:
+                    if condition["key"] in seen:
+                        continue
+                    seen.add(condition["key"])
+                    self.metrics.append({**condition, "smoothed": None, "raw": None})
         self._metric_by_key = {str(m["key"]): m for m in self.metrics}
         self.last_timestamp_ms: float | None = None
         self.rep_count = 0
@@ -224,14 +264,25 @@ class AnchorCycleCounter:
             values[str(metric["key"])] = metric["smoothed"]
         return values
 
-    def _matches(self, anchor: Mapping[str, Any], values: Mapping[str, float | None]) -> bool:
-        flags = [condition_met(c, values.get(str(c["key"]))) for c in anchor["conditions"]]
-        if not (all(flags) if anchor["combine"] == "all" else any(flags)):
+    def _group_matches(self, group: Mapping[str, Any], values: Mapping[str, float | None]) -> bool:
+        flags = [condition_met(c, values.get(str(c["key"]))) for c in group["conditions"]]
+        if not (all(flags) if group["combine"] == "all" else any(flags)):
             return False
         return all(
             self._metric_by_key[str(g["key"])]["raw"] is not None and condition_met(g, values.get(str(g["key"])))
-            for g in anchor.get("posture_gates") or []
+            for g in group.get("posture_gates") or []
         )
+
+    def _matches(self, anchor: Mapping[str, Any], values: Mapping[str, float | None]) -> bool:
+        return any(self._group_matches(group, values) for group in anchor_options_of(anchor))
+
+    def _anchor_progress(self, anchor: Mapping[str, Any], values: Mapping[str, float | None]) -> float:
+        best = 0.0
+        for group in anchor_options_of(anchor):
+            conditions = group["conditions"]
+            met = sum(1.0 for condition in conditions if condition_met(condition, values.get(str(condition["key"]))))
+            best = max(best, met / len(conditions))
+        return best
 
     def _confirm(self, anchor_id: str, timestamp_ms: float, events: list[dict[str, Any]]) -> None:
         if self.start_anchor_id is None:
@@ -277,11 +328,7 @@ class AnchorCycleCounter:
         matched = [anchor for anchor in self.anchors if self._matches(anchor, values)]
         if self.start_anchor_id and not self.visited and len(self.anchors) == 2:
             other = next(anchor for anchor in self.anchors if anchor["id"] != self.start_anchor_id)
-            progress = 0.0
-            for condition in other["conditions"]:
-                if condition_met(condition, values.get(str(condition["key"]))):
-                    progress += 1.0
-            progress /= len(other["conditions"])
+            progress = self._anchor_progress(other, values)
             if progress > self.peak_other_progress:
                 self.peak_other_progress = progress
         if not matched:
