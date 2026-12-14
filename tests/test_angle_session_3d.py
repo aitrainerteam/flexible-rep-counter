@@ -1058,6 +1058,49 @@ def test_pinned_combine_all_waits_for_every_joint(fast_cfg):
     assert last.reps >= 1
 
 
+def test_pinned_combine_all_rejects_stale_unilateral_then_walk(fast_cfg):
+    """A left-knee squat cycle must not pair with a right-knee walk 3s later."""
+    keys = ("left_knee", "right_knee")
+    session = AngleRepCounterSession(
+        fast_cfg,
+        pinned_min_rom_deg={"left_knee": 40.0, "right_knee": 40.0},
+        combine="all",
+    )
+    last = None
+    # Left knee completes at least one cycle while right stays flat.
+    for i in range(80):
+        last = session.process_frame(
+            _pinned_frame(
+                keys,
+                {
+                    "left_knee": _sine(i, amp=50.0, mid=100.0, period=20),
+                    "right_knee": 160.0,
+                },
+            ),
+            timestamp_ms=i * (1000 / 30),
+        )
+    assert last is not None
+    assert last.reps == 0
+    assert int(session._select_detectors["left_knee"].rep_count) >= 1
+
+    # ~3s gap, then only the right knee cycles (walk / single-leg).
+    gap_ms = 3000.0
+    base = 80
+    for i in range(80):
+        last = session.process_frame(
+            _pinned_frame(
+                keys,
+                {
+                    "left_knee": 160.0,
+                    "right_knee": _sine(i, amp=50.0, mid=100.0, period=20),
+                },
+            ),
+            timestamp_ms=gap_ms + (base + i) * (1000 / 30),
+        )
+    assert last is not None
+    assert last.reps == 0
+
+
 def test_pinned_constructor_validation(fast_cfg):
     with pytest.raises(ValueError, match="combine"):
         AngleRepCounterSession(fast_cfg, pinned_min_rom_deg={"left_knee": 40.0})

@@ -30,6 +30,10 @@ _MIRROR_PENDING_MAX_MS = 600.0
 _INCUMBENT_ACTIVE_MIN_SPAN_DEG = 18.0
 _INCUMBENT_ACTIVE_ROM_RATIO = 0.60
 _SYNC_WINDOW_MS = 4000.0
+# LazyForm combine=all requires concurrent excursions (same movement), not a
+# unilateral cycle pairing with a walk step seconds later. PeakDetector
+# completions for both knees in one squat finish within this window.
+_ALL_COINCIDENCE_MS = 1000.0
 _SYNC_SCORE_MIN = 0.60
 _SYNC_MIN_CYCLES = 2
 _CYCLE_LOG_LIMIT = 16
@@ -408,10 +412,18 @@ class AngleRepCounterSession:
                             self._consumed_cycle_ts[key].append(ts)
                 self._combined_reps += 1
                 continue
-            # combine == "all"
+            # combine == "all": every pinned joint must have completed a cycle,
+            # and those completions must belong to the same movement.
             if any(not stamps for stamps in pending.values()):
                 return
             chosen = {key: stamps[0] for key, stamps in pending.items()}
+            span_ms = max(chosen.values()) - min(chosen.values())
+            if span_ms > _ALL_COINCIDENCE_MS:
+                # Drop the oldest unilateral cycle so it cannot pair with a
+                # later walk / single-leg step (LazyForm shared-rep semantics).
+                oldest_key = min(chosen, key=chosen.get)
+                self._consumed_cycle_ts[oldest_key].append(chosen[oldest_key])
+                continue
             for key, ts in chosen.items():
                 self._consumed_cycle_ts[key].append(ts)
             self._combined_reps += 1
