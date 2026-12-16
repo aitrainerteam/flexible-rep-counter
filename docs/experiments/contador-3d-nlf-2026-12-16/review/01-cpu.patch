@@ -1,0 +1,527 @@
+diff --git a/src/flexible_rep_counter/core/math_engine.py b/src/flexible_rep_counter/core/math_engine.py
+index 9b25db4..58d1c5c 100644
+--- a/src/flexible_rep_counter/core/math_engine.py
++++ b/src/flexible_rep_counter/core/math_engine.py
+@@ -379,7 +379,8 @@ def _rolling_spread_percentile(
+     if len(values) < 2:
+         return 0.0
+     arr = np.asarray(values, dtype=np.float64)
+-    return float(np.percentile(arr, high_pct) - np.percentile(arr, low_pct))
++    low, high = np.percentile(arr, [low_pct, high_pct])
++    return float(high - low)
+ 
+ 
+ def _stddev(values: Sequence[float]) -> float:
+@@ -475,6 +476,9 @@ class PeakDetector:
+         self.neutral_frame_count = 0
+         self.peaks: list[float] = []
+         self.valleys: list[float] = []
++        self._calibration_cache: Optional[
++            tuple[list[float], list[float], dict[str, float | None]]
++        ] = None
+         self.peak_frame_ids: list[Optional[str]] = []
+         self.valley_frame_ids: list[Optional[str]] = []
+         self.current_peak_value: Optional[float] = None
+@@ -507,6 +511,18 @@ class PeakDetector:
+         return out
+ 
+     def _calibration_stats(self) -> dict[str, float | None]:
++        # The detector exposes mutable lists; lengths alone miss edits in place.
++        # Compare their values to reuse the exact NumPy result between changes.
++        cached = self._calibration_cache
++        if cached is not None:
++            peaks, valleys, stats = cached
++            if self.peaks == peaks and self.valleys == valleys:
++                return stats.copy()
++        stats = self._compute_calibration_stats()
++        self._calibration_cache = (list(self.peaks), list(self.valleys), stats)
++        return stats.copy()
++
++    def _compute_calibration_stats(self) -> dict[str, float | None]:
+         if not self.peaks or not self.valleys:
+             return {
+                 "avgPeak": None,
+@@ -978,6 +994,7 @@ class PeakDetector:
+         self.neutral_frame_count = 0
+         self.peaks.clear()
+         self.valleys.clear()
++        self._calibration_cache = None
+         self.peak_frame_ids.clear()
+         self.valley_frame_ids.clear()
+         self.current_peak_value = None
+@@ -1001,6 +1018,7 @@ class PeakDetector:
+         self.neutral_frame_count = 0
+         self.peaks.clear()
+         self.valleys.clear()
++        self._calibration_cache = None
+         self.peak_frame_ids.clear()
+         self.valley_frame_ids.clear()
+         self.current_peak_value = None
+@@ -1017,6 +1035,9 @@ class PeakDetector:
+         self._last_event_timestamp_ms = None
+         self._instrumentation_events.clear()
+ 
++    def _locked_calibration(self) -> tuple[bool, Optional[float], Optional[float]]:
++        return self._calibrated, self._calibrated_avg_peak, self._calibrated_avg_valley
++
+     def get_state(self) -> dict[str, Any]:
+         return {
+             "state": self.state,
+@@ -1095,12 +1116,16 @@ def smooth_angle_series(values: list[float], window: int = 5) -> list[float]:
+     return out
+ 
+ 
++def _variance_from_mean(values: list[float], mean: float) -> float:
++    return sum((v - mean) ** 2 for v in values) / len(values)
++
++
+ def calculate_variance(values: list[float]) -> dict[str, float]:
+     if not values:
+         return {"mean": 0.0, "variance": 0.0, "stdDev": 0.0}
+     n = len(values)
+     mean = sum(values) / n
+-    variance = sum((v - mean) ** 2 for v in values) / n
++    variance = _variance_from_mean(values, mean)
+     std_dev = math.sqrt(variance)
+     return {"mean": mean, "variance": variance, "stdDev": std_dev}
+ 
+@@ -1152,7 +1177,7 @@ def compute_consistent_variance_score(
+         window = values[start:end]
+         if len(window) < 5:
+             continue
+-        window_variances.append(calculate_variance(window)["variance"])
++        window_variances.append(_variance_from_mean(window, sum(window) / len(window)))
+     if not window_variances:
+         return {"medianWindowVariance": 0.0, "activeWindowCount": 0, "windowVariances": []}
+     sorted_wv = sorted(window_variances)
+diff --git a/src/flexible_rep_counter/core/variance_angle_selector.py b/src/flexible_rep_counter/core/variance_angle_selector.py
+index 547164b..ffa9568 100644
+--- a/src/flexible_rep_counter/core/variance_angle_selector.py
++++ b/src/flexible_rep_counter/core/variance_angle_selector.py
+@@ -1,6 +1,7 @@
+ """Variance-based angle selection: pick the angle with most consistent movement (median window variance)."""
+ from __future__ import annotations
+ 
++from collections.abc import Iterable, Mapping
+ from typing import Any, Optional
+ 
+ from flexible_rep_counter.core.settings import (
+@@ -196,7 +197,7 @@ def compute_angle_variances_from_buffer(
+     frame_buffer: list[list[dict]],
+     *,
+     include_debug: bool = True,
+-    angle_histories: Optional[dict[str, list[Optional[float]]]] = None,
++    angle_histories: Optional[Mapping[str, Iterable[Optional[float]]]] = None,
+     fallback_armed: bool = False,
+ ) -> dict[str, dict[str, Any]]:
+     if not frame_buffer:
+@@ -233,15 +234,16 @@ def compute_angle_variances_from_buffer(
+             robust = compute_robust_variance(smoothed)
+             consistent = compute_consistent_variance_score(smoothed, min_window_size=min_ws)
+             span_deg = max(smoothed) - min(smoothed) if len(smoothed) >= 2 else 0.0
++            unit = angle_signal_unit(angle_key)
+             row: dict[str, Any] = {
+                 **stats,
+                 "robustVariance": robust["variance"],
+                 "medianWindowVariance": consistent["medianWindowVariance"],
+                 "activeWindowCount": consistent["activeWindowCount"],
+-                "signalUnit": angle_signal_unit(angle_key),
++                "signalUnit": unit,
+                 "smoothedRange": span_deg,
+                 "smoothedRangeDeg": span_deg,
+-                "smoothedRangePx": span_deg if angle_signal_unit(angle_key) == "px" else None,
++                "smoothedRangePx": span_deg if unit == "px" else None,
+                 "config": config,
+             }
+             if include_debug:
+diff --git a/src/flexible_rep_counter/session.py b/src/flexible_rep_counter/session.py
+index f2ac5f2..570c77a 100644
+--- a/src/flexible_rep_counter/session.py
++++ b/src/flexible_rep_counter/session.py
+@@ -1449,6 +1449,9 @@ def _is_detector_calibrated(
+         return False
+     if isinstance(detector_output, dict):
+         return bool(detector_output.get("calibrationComplete", False))
++    if type(detector) is PeakDetector:
++        calibrated, _, _ = detector._locked_calibration()
++        return bool(calibrated)
+     try:
+         state = detector.get_state()
+     except Exception:
+@@ -1612,21 +1615,21 @@ def _collect_joint_records(
+     records: dict[str, Any] = {}
+     for angle_key in COMMON_ANGLES:
+         det = detectors_by_angle.get(angle_key)
+-        det_state = det.get_state() if det is not None else {}
++        if type(det) is PeakDetector:
++            rep_count = det.get_rep_count()
++            calibrated, avg_peak, avg_valley = det._locked_calibration()
++        else:
++            det_state = det.get_state() if det is not None else {}
++            rep_count = det_state.get("repCount")
++            calibrated = det_state.get("calibrationComplete", False)
++            avg_peak = det_state.get("calibratedAvgPeak")
++            avg_valley = det_state.get("calibratedAvgValley")
+         v = variances.get(angle_key) or {}
+         records[angle_key] = {
+-            "repCount": int(det_state.get("repCount") or 0),
+-            "avgPeak": (
+-                float(det_state["calibratedAvgPeak"])
+-                if det_state.get("calibratedAvgPeak") is not None
+-                else None
+-            ),
+-            "avgValley": (
+-                float(det_state["calibratedAvgValley"])
+-                if det_state.get("calibratedAvgValley") is not None
+-                else None
+-            ),
+-            "calibrationComplete": bool(det_state.get("calibrationComplete", False)),
++            "repCount": int(rep_count or 0),
++            "avgPeak": float(avg_peak) if avg_peak is not None else None,
++            "avgValley": float(avg_valley) if avg_valley is not None else None,
++            "calibrationComplete": bool(calibrated),
+             "medianWindowVariance": float(v.get("medianWindowVariance") or 0.0),
+             "activeWindowCount": int(v.get("activeWindowCount") or 0),
+             "smoothedRangeDeg": float(v.get("smoothedRangeDeg") or 0.0),
+@@ -1995,7 +1998,7 @@ class RepCounterSession:
+             include_debug=include_debug,
+             fallback_armed=fallback_armed,
+             angle_histories={
+-                ak: list(hist)
++                ak: hist
+                 for ak, hist in (rs.get("selection_angle_histories") or {}).items()
+                 if isinstance(hist, deque)
+             },
+@@ -3479,9 +3482,12 @@ class RepCounterSession:
+             cal_certainty_target = float(
+                 out.get("calibrationCertaintyTarget", cal_certainty_target)
+             )
+-            st = peak_detector.get_state()
+-            avg_peak = st.get("calibratedAvgPeak")
+-            avg_valley = st.get("calibratedAvgValley")
++            if type(peak_detector) is PeakDetector:
++                _, avg_peak, avg_valley = peak_detector._locked_calibration()
++            else:
++                st = peak_detector.get_state()
++                avg_peak = st.get("calibratedAvgPeak")
++                avg_valley = st.get("calibratedAvgValley")
+             if avg_peak is not None:
+                 avg_peak = float(avg_peak)
+             if avg_valley is not None:
+diff --git a/tests/test_counter_cpu_parity.py b/tests/test_counter_cpu_parity.py
+new file mode 100644
+index 0000000..f43bfb1
+--- /dev/null
++++ b/tests/test_counter_cpu_parity.py
+@@ -0,0 +1,137 @@
++"""Regression boundaries for the counter's hot path. Run against either revision."""
++from __future__ import annotations
++
++from collections import deque
++import math
++import time
++
++import numpy as np
++import pytest
++
++from flexible_rep_counter import session
++from flexible_rep_counter.core.math_engine import PeakDetector, _rolling_spread_percentile
++from flexible_rep_counter.core.variance_angle_selector import compute_angle_variances_from_buffer
++from test_y_fallback import _make_landmarks
++
++
++def test_spread_matches_independent_float64_percentiles():
++    rng = np.random.default_rng(216)
++    for n in (0, 1, 2, 3, 11, 12, 89, 90, 91, 128):
++        values = rng.uniform(-250, 250, n).tolist()
++        for lo, hi in ((0, 100), (5, 95), (20, 80), (50, 50)):
++            expected = 0.0
++            if n >= 2:
++                expected = float(np.percentile(values, hi) - np.percentile(values, lo))
++            assert _rolling_spread_percentile(deque(values), lo, hi) == expected
++
++
++@pytest.mark.parametrize("direction", [0.0, 15.0, math.inf])
++def test_range_gate_keeps_inclusive_threshold(direction):
++    detector = PeakDetector(
++        smoothing_factor=1.0,
++        range_min_samples=2,
++        range_percentile_low=0.0,
++        range_percentile_high=100.0,
++        min_range_gate_degrees=15.0,
++    )
++    detector.update(0.0, timestamp_ms=0)
++    value = math.nextafter(15.0, direction)
++    last = detector.update(value, timestamp_ms=1)
++    assert last["rollingRange"] == value
++    assert last["rangeGateOpen"] == (value >= 15.0)
++
++
++def test_calibration_tracks_same_length_edits_and_owns_its_snapshots():
++    detector = PeakDetector()
++    detector.update(120.0, timestamp_ms=123)
++    detector.peaks[:] = [120.0, 140.0]
++    detector.valleys[:] = [30.0, 40.0]
++    detector.peak_frame_ids[:] = ["a", "b"]
++    detector.valley_frame_ids[:] = ["c", "d"]
++    detector.rep_count = 2
++
++    stats = detector._calibration_stats()
++    assert stats["avgPeak"] == 130.0
++    stats.clear()
++    copy = detector._calibration_stats()
++    copy["avgPeak"] = -1.0
++    assert detector._calibration_stats()["avgPeak"] == 130.0
++    detector.peaks[-1] = 148.0
++    assert detector._calibration_stats()["avgPeak"] == 134.0
++    detector.valleys.pop()
++    detector.valleys.append(32.0)
++    assert detector._calibration_stats()["avgValley"] == 31.0
++
++    snapshot = detector.get_state()
++    snapshot["peakFrameIds"].clear()
++    detector.valley_frame_ids[0] = "e"
++    assert detector.get_state()["peakFrameIds"] == ["a", "b"]
++    assert snapshot["valleyFrameIds"] == ["c", "d"]
++    detector.reset_calibration_preserve_reps()
++    assert detector.get_rep_count() == 2
++    assert detector._calibration_stats()["avgPeak"] is None
++    with pytest.raises(ValueError):
++        detector.update(110.0, timestamp_ms=122)
++    detector.peaks.append(100.0)
++    detector.valleys.append(60.0)
++    assert detector._calibration_stats()["avgValley"] == 60.0
++    detector.reset()
++    assert detector._calibration_stats()["avgValley"] is None
++    assert detector.update(110.0, timestamp_ms=0)["repCount"] == 0
++
++
++def test_detector_subclass_keeps_its_own_state_contract():
++    class Adapter(PeakDetector):
++        def get_state(self):
++            return dict(
++                calibrationComplete=True, calibratedAvgPeak=44.0,
++                calibratedAvgValley=12.0, repCount=17,
++            )
++
++    key = next(iter(session.COMMON_ANGLES))
++    det = Adapter()
++    assert session._is_detector_calibrated(det, None)
++    assert not session._is_detector_calibrated(det, {"calibrationComplete": False})
++    row = session._collect_joint_records({key: det}, {})[key]
++    assert (row["repCount"], row["avgPeak"], row["avgValley"]) == (17, 44.0, 12.0)
++
++
++def test_variance_debug_snapshot_is_detached_from_live_history():
++    values = deque([None, math.nan, *map(float, range(36))])
++    key = "LEFT_KNEE"
++    data = compute_angle_variances_from_buffer(
++        [[]], include_debug=True, angle_histories={key: values}
++    )
++    values.clear()
++    assert data[key]["history"] == list(range(36))
++    assert data[key]["windowVariances"]
++
++
++@pytest.mark.parametrize(
++    "copy_pose, use_filter, lock, final", [(False, False, 480, 18), (True, False, 540, 20), (False, True, 540, 20)]
++)
++def test_reused_pose_buffer_preserves_selection_order(monkeypatch, copy_pose, use_filter, lock, final):
++    # A repeated object identity exercises the existing variance-cache signature.
++    t = 0.0
++    for name in ("monotonic", "time", "perf_counter"):
++        monkeypatch.setattr(time, name, lambda: t / 1000)
++    counter = session.RepCounterSession(auto_started=False, use_pose_filter=use_filter)
++    counter.set_started(wall_time=0.0)
++    motion = [24 * math.sin(2 * math.pi * i / 30) for i in range(30)]
++    poses = [_make_landmarks() for _ in motion]
++    for k, pose in enumerate(poses):
++        pose[10]["y"] += motion[k]
++        pose[9]["y"] += 0.9 * motion[(k + 3) % 30]
++    for i in range(605):
++        t = i * 1000 / 30
++        pose = poses[max(0, i - 220) // 3 * 3 % 30]
++        out = counter.step_landmarks(
++            list(pose) if copy_pose else pose, timestamp_ms=t, wall_time_s=t / 1000, frame_id=str(i)
++        )
++        if i < lock:
++            assert out.tracked_joint is None
++        if i == lock:
++            assert out.tracked_joint == "RIGHT_WRIST_Y" and out.reps == 0
++        if lock == 480 and i in (481, 533):
++            assert out.reps == out.reps_raw == (14 if i == 481 else 16)
++    assert out.reps == out.reps_raw == final
+diff --git a/benchmarks/compare_counter_cpu.py b/benchmarks/compare_counter_cpu.py
+new file mode 100644
+index 0000000..275b63c
+--- /dev/null
++++ b/benchmarks/compare_counter_cpu.py
+@@ -0,0 +1,168 @@
++"""Paired CPU and allocation comparison for two local library trees.
++
++Run with the project's development dependencies, including pytest for the fixtures:
++    python -B benchmarks/compare_counter_cpu.py --before /path/to/pristine/tree --pairs 10
++
++Inputs use the same 288 ticks per mode on both sides. Timing covers the step only.
++Each run gets a fresh interpreter. Memory passes retain no output history.
++"""
++from __future__ import annotations
++
++import argparse
++import dataclasses
++import gc
++import hashlib
++import json
++import math
++import os
++from pathlib import Path
++import statistics
++import subprocess
++import sys
++import time
++import tracemalloc
++
++ROOT = Path(__file__).resolve().parents[1]
++CASES = ("2d_ang", "2d_y", "2d_perda", "auto", "any", "all", "anchors")
++
++
++def encode(obj):
++    if dataclasses.is_dataclass(obj):
++        return dataclasses.asdict(obj)
++    return obj.item()
++
++
++def measure(name, memory):
++    import test_anchor_cycle_3d as anchors
++    import test_angle_session_3d as xyz
++    import test_rep_counter_replay_parity as pose
++    from test_y_fallback import _make_landmarks
++    from flexible_rep_counter import AngleRepCounterSession, RepCounterSession
++
++    gc.collect()
++    if memory:
++        tracemalloc.start()
++    ms = 0.0
++    time.time = time.monotonic = time.perf_counter = lambda: ms / 1000
++    if name.startswith("2d"):
++        engine = RepCounterSession(auto_started=False, use_pose_filter=False)
++        engine.set_started(wall_time=0.0)
++    elif name == "auto":
++        engine = AngleRepCounterSession()
++    elif name == "anchors":
++        engine = AngleRepCounterSession(anchor_rule=anchors._rule())
++    else:
++        engine = AngleRepCounterSession(
++            pinned_min_rom_deg={"left_knee": 40.0, "right_knee": 40.0}, combine=name
++        )
++    inputs = pose._angles()
++    frames = []
++    ns = 0
++    for i in range(288):
++        ms += 1000 / (30 if i < 130 or i > 220 else 10)
++        fid = f"f{i:03}"
++        if name.startswith("2d"):
++            if name == "2d_y":
++                shift = 42 * math.cos(i * math.pi / 13)
++                points = _make_landmarks(shoulder_y=100 + shift, hip_y=200 + shift)
++            else:
++                points = pose._frame(inputs[i])
++            if name == "2d_perda" and i % 23 in (9, 10, 11):
++                points = None
++            start = time.process_time_ns()
++            step = engine.step_landmarks(points, timestamp_ms=ms, frame_id=fid, wall_time_s=ms / 1000)
++        elif name == "anchors":
++            joints = anchors._pitch_frame([0, 0, 1] if (i // 8) % 2 else [0, -1, 0])
++            start = time.process_time_ns()
++            step = engine.process_frame({}, timestamp_ms=ms, joints3d=joints, frame_id=fid)
++        else:
++            frame = xyz._frame("left_knee", xyz._sine(i))
++            if name != "auto":
++                frame = {"left_knee": xyz._obs(xyz._sine(i)), "right_knee": xyz._obs(xyz._sine(i - 2))}
++            if i % 37 == 5:
++                frame["left_knee"] = xyz._pred(xyz._sine(i))
++            elif i % 37 == 6:
++                frame["left_knee"] = xyz._unknown()
++            start = time.process_time_ns()
++            step = engine.process_frame(frame, timestamp_ms=ms, frame_id=fid)
++        ns += time.process_time_ns() - start
++        if not memory:
++            frames.append(json.dumps(step, sort_keys=True, default=encode, allow_nan=False, separators=(",", ":")))
++    if memory:
++        gc.collect()
++        retained, peak = tracemalloc.get_traced_memory()
++        tracemalloc.stop()
++        return dict(retained_bytes=retained, peak_bytes=peak, reps=step.reps)
++    digest = hashlib.sha256("\n".join(frames).encode()).hexdigest()
++    return dict(ms_per_frame=ns / 288e6, reps=step.reps, sha256=digest)
++
++
++def worker(memory):
++    def offline(event, args):
++        if event.startswith("socket.") or event in ("os.system", "subprocess.Popen"):
++            raise PermissionError(event)
++
++    sys.addaudithook(offline)
++    root = Path.cwd()
++    sys.path[:0] = [str(root / "src"), str(ROOT / "tests")]
++    os.environ["FLEXIBLE_REP_COUNTER_CONFIG"] = str(root / "configs/yolo_2d.toml")
++    os.environ["FLEXIBLE_REP_COUNTER_3D_CONFIG"] = str(root / "configs/nlf_3d.toml")
++    import flexible_rep_counter
++
++    if not Path(flexible_rep_counter.__file__).resolve().is_relative_to(root / "src"):
++        raise RuntimeError("incorrect library root")
++    print(json.dumps({c: measure(c, memory) for c in CASES}))
++
++
++def paired(trees, pairs, memory):
++    data = {k: [] for k in trees}
++    for i in range(pairs):
++        for key in (reversed(trees) if i % 2 else trees):
++            result = subprocess.check_output(
++                [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker", "memory" if memory else "cpu"],
++                cwd=trees[key],
++                env=dict(PATH=os.defpath, PYTHON_DOTENV_DISABLED="1", REP_COUNTER_INSTRUMENTATION="0",
++                         OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", OMP_NUM_THREADS="1"),
++                timeout=120,
++            )
++            data[key].append(json.loads(result))
++    return data
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--before", type=Path)
++    parser.add_argument("--pairs", type=int, default=10)
++    parser.add_argument("--memory-pairs", type=int, default=3)
++    parser.add_argument("--worker", choices=("cpu", "memory"), help=argparse.SUPPRESS)
++    args = parser.parse_args()
++    if args.worker:
++        return worker(args.worker == "memory")
++    if not args.before or args.pairs < 2 or args.pairs % 2 or args.memory_pairs < 1:
++        parser.error("supply --before, a positive even pair count and at least one memory pair")
++    trees = {"before": args.before.resolve(strict=True), "after": ROOT}
++    for file in ("yolo_2d.toml", "nlf_3d.toml"):
++        if len({(base / "configs" / file).read_bytes() for base in trees.values()}) != 1:
++            parser.error(f"different engine configuration: {file}")
++    cpu = paired(trees, args.pairs, False)
++    memory = paired(trees, args.memory_pairs, True)
++    summary = {}
++    for mode in CASES:
++        records = [row[mode] for rows in cpu.values() for row in rows]
++        if len({r["sha256"] for r in records}) != 1:
++            raise ValueError(f"output mismatch for {mode}")
++        timings = [[row[mode]["ms_per_frame"] for row in rows] for rows in cpu.values()]
++        savings = [100 * (1 - b / a) for a, b in zip(*timings, strict=True)]
++        q1, median, q3 = statistics.quantiles(savings, method="inclusive")
++        summary[mode] = dict(
++            median_ms=list(map(statistics.median, timings)),
++            paired_saving_pct=median,
++            iqr_pct=q3 - q1,
++            wins=sum(x > 0 for x in savings),
++            median_peak_bytes=[statistics.median(r[mode]["peak_bytes"] for r in rows) for rows in memory.values()],
++        )
++    print(json.dumps(dict(summary=summary, cpu=cpu, memory=memory), indent=2))
++
++
++if __name__ == "__main__":
++    main()

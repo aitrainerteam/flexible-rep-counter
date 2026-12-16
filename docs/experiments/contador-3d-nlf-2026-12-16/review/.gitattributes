@@ -1,0 +1,4 @@
+# A single space is the required context marker for an empty line in this
+# unified diff. Keep the exact reviewed bytes. The runner uses
+# git apply --whitespace=error on the source changes themselves.
+01-cpu.patch whitespace=-blank-at-eol

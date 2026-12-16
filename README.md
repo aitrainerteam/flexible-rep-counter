@@ -1,5 +1,10 @@
 # Flexible Rep Counter
 
+> **Archived 3D counter experiment · 2026-12-16**
+>
+> Start with the [resumption checkpoint](docs/experiments/contador-3d-nlf-2026-12-16/CHECKPOINT.md) or the [results and offline verification guide](docs/experiments/contador-3d-nlf-2026-12-16/README.md).
+> This branch includes the CPU optimization. The seven mirror handoff policies are opt-in experiments.
+
 AI-powered fitness rep counter using computer vision pose estimation. It analyzes joint-angle motion to pick the limb that best matches your movement, then counts repetitions with peak/valley detection—no exercise name or preset required.
 
 ## Architecture overview
