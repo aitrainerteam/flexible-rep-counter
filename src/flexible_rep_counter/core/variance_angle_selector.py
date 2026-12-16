@@ -1,6 +1,7 @@
 """Variance-based angle selection: pick the angle with most consistent movement (median window variance)."""
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Any, Optional
 
 from flexible_rep_counter.core.settings import (
@@ -196,7 +197,7 @@ def compute_angle_variances_from_buffer(
     frame_buffer: list[list[dict]],
     *,
     include_debug: bool = True,
-    angle_histories: Optional[dict[str, list[Optional[float]]]] = None,
+    angle_histories: Optional[Mapping[str, Iterable[Optional[float]]]] = None,
     fallback_armed: bool = False,
 ) -> dict[str, dict[str, Any]]:
     if not frame_buffer:
@@ -233,15 +234,16 @@ def compute_angle_variances_from_buffer(
             robust = compute_robust_variance(smoothed)
             consistent = compute_consistent_variance_score(smoothed, min_window_size=min_ws)
             span_deg = max(smoothed) - min(smoothed) if len(smoothed) >= 2 else 0.0
+            unit = angle_signal_unit(angle_key)
             row: dict[str, Any] = {
                 **stats,
                 "robustVariance": robust["variance"],
                 "medianWindowVariance": consistent["medianWindowVariance"],
                 "activeWindowCount": consistent["activeWindowCount"],
-                "signalUnit": angle_signal_unit(angle_key),
+                "signalUnit": unit,
                 "smoothedRange": span_deg,
                 "smoothedRangeDeg": span_deg,
-                "smoothedRangePx": span_deg if angle_signal_unit(angle_key) == "px" else None,
+                "smoothedRangePx": span_deg if unit == "px" else None,
                 "config": config,
             }
             if include_debug:

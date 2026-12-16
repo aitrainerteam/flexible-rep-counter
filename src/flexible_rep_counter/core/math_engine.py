@@ -379,7 +379,8 @@ def _rolling_spread_percentile(
     if len(values) < 2:
         return 0.0
     arr = np.asarray(values, dtype=np.float64)
-    return float(np.percentile(arr, high_pct) - np.percentile(arr, low_pct))
+    low, high = np.percentile(arr, [low_pct, high_pct])
+    return float(high - low)
 
 
 def _stddev(values: Sequence[float]) -> float:
@@ -475,6 +476,9 @@ class PeakDetector:
         self.neutral_frame_count = 0
         self.peaks: list[float] = []
         self.valleys: list[float] = []
+        self._calibration_cache: Optional[
+            tuple[list[float], list[float], dict[str, float | None]]
+        ] = None
         self.peak_frame_ids: list[Optional[str]] = []
         self.valley_frame_ids: list[Optional[str]] = []
         self.current_peak_value: Optional[float] = None
@@ -507,6 +511,18 @@ class PeakDetector:
         return out
 
     def _calibration_stats(self) -> dict[str, float | None]:
+        # The detector exposes mutable lists; lengths alone miss edits in place.
+        # Compare their values to reuse the exact NumPy result between changes.
+        cached = self._calibration_cache
+        if cached is not None:
+            peaks, valleys, stats = cached
+            if self.peaks == peaks and self.valleys == valleys:
+                return stats.copy()
+        stats = self._compute_calibration_stats()
+        self._calibration_cache = (list(self.peaks), list(self.valleys), stats)
+        return stats.copy()
+
+    def _compute_calibration_stats(self) -> dict[str, float | None]:
         if not self.peaks or not self.valleys:
             return {
                 "avgPeak": None,
@@ -978,6 +994,7 @@ class PeakDetector:
         self.neutral_frame_count = 0
         self.peaks.clear()
         self.valleys.clear()
+        self._calibration_cache = None
         self.peak_frame_ids.clear()
         self.valley_frame_ids.clear()
         self.current_peak_value = None
@@ -1001,6 +1018,7 @@ class PeakDetector:
         self.neutral_frame_count = 0
         self.peaks.clear()
         self.valleys.clear()
+        self._calibration_cache = None
         self.peak_frame_ids.clear()
         self.valley_frame_ids.clear()
         self.current_peak_value = None
@@ -1016,6 +1034,9 @@ class PeakDetector:
         self._calibrated_avg_valley = None
         self._last_event_timestamp_ms = None
         self._instrumentation_events.clear()
+
+    def _locked_calibration(self) -> tuple[bool, Optional[float], Optional[float]]:
+        return self._calibrated, self._calibrated_avg_peak, self._calibrated_avg_valley
 
     def get_state(self) -> dict[str, Any]:
         return {
@@ -1095,12 +1116,16 @@ def smooth_angle_series(values: list[float], window: int = 5) -> list[float]:
     return out
 
 
+def _variance_from_mean(values: list[float], mean: float) -> float:
+    return sum((v - mean) ** 2 for v in values) / len(values)
+
+
 def calculate_variance(values: list[float]) -> dict[str, float]:
     if not values:
         return {"mean": 0.0, "variance": 0.0, "stdDev": 0.0}
     n = len(values)
     mean = sum(values) / n
-    variance = sum((v - mean) ** 2 for v in values) / n
+    variance = _variance_from_mean(values, mean)
     std_dev = math.sqrt(variance)
     return {"mean": mean, "variance": variance, "stdDev": std_dev}
 
@@ -1152,7 +1177,7 @@ def compute_consistent_variance_score(
         window = values[start:end]
         if len(window) < 5:
             continue
-        window_variances.append(calculate_variance(window)["variance"])
+        window_variances.append(_variance_from_mean(window, sum(window) / len(window)))
     if not window_variances:
         return {"medianWindowVariance": 0.0, "activeWindowCount": 0, "windowVariances": []}
     sorted_wv = sorted(window_variances)

@@ -1449,6 +1449,9 @@ def _is_detector_calibrated(
         return False
     if isinstance(detector_output, dict):
         return bool(detector_output.get("calibrationComplete", False))
+    if type(detector) is PeakDetector:
+        calibrated, _, _ = detector._locked_calibration()
+        return bool(calibrated)
     try:
         state = detector.get_state()
     except Exception:
@@ -1612,21 +1615,21 @@ def _collect_joint_records(
     records: dict[str, Any] = {}
     for angle_key in COMMON_ANGLES:
         det = detectors_by_angle.get(angle_key)
-        det_state = det.get_state() if det is not None else {}
+        if type(det) is PeakDetector:
+            rep_count = det.get_rep_count()
+            calibrated, avg_peak, avg_valley = det._locked_calibration()
+        else:
+            det_state = det.get_state() if det is not None else {}
+            rep_count = det_state.get("repCount")
+            calibrated = det_state.get("calibrationComplete", False)
+            avg_peak = det_state.get("calibratedAvgPeak")
+            avg_valley = det_state.get("calibratedAvgValley")
         v = variances.get(angle_key) or {}
         records[angle_key] = {
-            "repCount": int(det_state.get("repCount") or 0),
-            "avgPeak": (
-                float(det_state["calibratedAvgPeak"])
-                if det_state.get("calibratedAvgPeak") is not None
-                else None
-            ),
-            "avgValley": (
-                float(det_state["calibratedAvgValley"])
-                if det_state.get("calibratedAvgValley") is not None
-                else None
-            ),
-            "calibrationComplete": bool(det_state.get("calibrationComplete", False)),
+            "repCount": int(rep_count or 0),
+            "avgPeak": float(avg_peak) if avg_peak is not None else None,
+            "avgValley": float(avg_valley) if avg_valley is not None else None,
+            "calibrationComplete": bool(calibrated),
             "medianWindowVariance": float(v.get("medianWindowVariance") or 0.0),
             "activeWindowCount": int(v.get("activeWindowCount") or 0),
             "smoothedRangeDeg": float(v.get("smoothedRangeDeg") or 0.0),
@@ -1995,7 +1998,7 @@ class RepCounterSession:
             include_debug=include_debug,
             fallback_armed=fallback_armed,
             angle_histories={
-                ak: list(hist)
+                ak: hist
                 for ak, hist in (rs.get("selection_angle_histories") or {}).items()
                 if isinstance(hist, deque)
             },
@@ -3479,9 +3482,12 @@ class RepCounterSession:
             cal_certainty_target = float(
                 out.get("calibrationCertaintyTarget", cal_certainty_target)
             )
-            st = peak_detector.get_state()
-            avg_peak = st.get("calibratedAvgPeak")
-            avg_valley = st.get("calibratedAvgValley")
+            if type(peak_detector) is PeakDetector:
+                _, avg_peak, avg_valley = peak_detector._locked_calibration()
+            else:
+                st = peak_detector.get_state()
+                avg_peak = st.get("calibratedAvgPeak")
+                avg_valley = st.get("calibratedAvgValley")
             if avg_peak is not None:
                 avg_peak = float(avg_peak)
             if avg_valley is not None:
